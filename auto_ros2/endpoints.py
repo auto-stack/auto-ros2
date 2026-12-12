@@ -10,7 +10,7 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 
-from . import schema as model
+from . import schema as model, topics
 
 SDK = Path(__file__).resolve().parents[1]
 ROLES = {"msg": ("publisher", "subscription"),
@@ -163,28 +163,39 @@ def check_lock(project, lock, mode):
 
 
 def operations(lock, records):
-    rows, auto, arms = [], [], []
+    rows, auto, arms, functions = [], [], [], []
     for root in lock["interfaces"]:
         key, alias = root["type"], root["as"]
         record = records[key]
         for role in root["roles"]:
             slot = len(rows)
-            rows.append(dict(slot=slot, type=key, role=role, alias=alias,
-                             identity=record["identity"], parts=record["parts"]))
-            if key.split("/")[1] != "msg":
-                raise ValueError(f"unsupported-operation: {key} {role}")
-            if any(
+            if key.split("/")[1] != "msg" or any(
                     f["representation"] == "view" for r in records.values()
                     for part in r["parts"].values() for f in part["fields"]):
                 raise ValueError(f"unsupported-operation: {key} {role}")
-            ty = f"schema::{model.auto_name(key)}"
+            fields = record["parts"][""]["fields"]
+            scalar = all(f["type"] in model.SCALAR and f["shape"] == "value" for f in fields)
+            ops = ["bind"]
+            rows.append(dict(slot=slot, type=key, role=role, alias=alias, operations=ops,
+                             identity=record["identity"], parts=record["parts"]))
+            ty = topics.native(record)
             name = f"{alias}_{role}"
-            auto.append(f"type {name}_Endpoint {{ node int; key int }}\n"
-                        f"fn {name}(node int, topic Str, flags int) {name}_Endpoint {{\n"
-                        f"    let k = ros_bind(node, topic, {slot}, flags)\n"
-                        f"    return {name}_Endpoint(node, k)\n}}\n")
+            auto.append(f"""type {name}_Endpoint {{ node int; key int }}
+fn {name}_with_depth(node int, topic Str, flags int, depth int) {name}_Endpoint {{
+    let k = ros_bind_depth(node, topic, {slot}, flags, depth)
+    return {name}_Endpoint(node, k)
+}}
+fn {name}(node int, topic Str, flags int) {name}_Endpoint {{
+    return {name}_with_depth(node, topic, flags, 3)
+}}
+""")
             if role == "publisher":
                 arm = f"s.put(s.session.publisher::<{ty}>(name, q)?)"
+                if scalar:
+                    body, shim = topics.publisher(alias, slot, record)
+                    auto.append(body)
+                    functions.append(shim)
+                    ops.extend(["publish", "wait_match"])
             else:
                 arm = f"""{{
                 let (tx, rx) = async_std::channel::bounded(q.depth as usize);
@@ -195,8 +206,12 @@ def operations(lock, records):
     rust = """
 // auto-ffi fn ros_bind symbol=ros2.bind.v2 form=pure ret=i32
 pub fn ros_bind(node: i32, name: &str, slot: i32, flags: i32) -> i32 {
+    ros_bind_depth(node, name, slot, flags, 3)
+}
+// auto-ffi fn ros_bind_depth symbol=ros2.bind_depth.v2 form=pure ret=i32
+pub fn ros_bind_depth(node: i32, name: &str, slot: i32, flags: i32, depth: i32) -> i32 {
     code(with(node, |s| {
-        let q = profile(flags, 3)?;
+        let q = profile(flags, depth)?;
         if s.items.len() >= 256 { return Err(Failure::ResourceLimit); }
         match slot {
 """ + "\n".join(arms) + """
@@ -205,7 +220,7 @@ pub fn ros_bind(node: i32, name: &str, slot: i32, flags: i32) -> i32 {
     }))
 }
 """
-    return rows, "".join(auto), rust
+    return rows, "".join(auto), rust + "".join(functions)
 
 
 def generate(project, out):

@@ -40,7 +40,6 @@ impl NodeState {
             .and_then(|v| v.downcast_ref())
             .ok_or(Failure::WrongSession)
     }
-    #[cfg(feature = "legacy")]
     fn take<T: Any>(&mut self, k: i32) -> Result<T> {
         self.get::<T>(k)?;
         Ok(*self.items.remove(&k).unwrap().downcast().unwrap())

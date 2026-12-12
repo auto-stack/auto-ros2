@@ -24,7 +24,8 @@ def foreign():
 
 def main():
     started = time.monotonic()
-    cases = {"V-01": foreign}
+    from typed_topics import publish
+    cases = {"V-01": foreign, "V-02": publish}
     parser = argparse.ArgumentParser()
     parser.add_argument("--case", choices=cases)
     arg = parser.parse_args()

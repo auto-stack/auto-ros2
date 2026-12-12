@@ -1,0 +1,26 @@
+task Listener {
+    on {
+        n int -> { reply(n + 1) }
+    }
+}
+fn main() int {
+    let node = ros_open("send_text", "/typed")
+    let pubid = Chatter_publisher_with_depth(node, "out", 1, 8)
+    if pubid.key < 1 { return 10 }
+    if Chatter_wait_match(pubid, 2300) < 1 { return 11 }
+    let sub = Chatter_subscription(node, "different", 1)
+    let fake = Chatter_publisher_Endpoint(node, sub.key)
+    if Chatter_publish(fake, Ros_std_msgs_msg_String("wrong")) != -12 { return 12 }
+    if Chatter_publish(pubid, Ros_std_msgs_msg_String("")) != 0 { return 13 }
+    if Chatter_publish(pubid, Ros_std_msgs_msg_String("新消息")) != 0 { return 14 }
+    if Chatter_publish(pubid, Ros_std_msgs_msg_String("a\0b")) != -74 { return 15 }
+    if Chatter_publish(pubid, Ros_std_msgs_msg_String("@OVER@")) != -34 { return 16 }
+    if ros_live(node) != 0 { return 17 }
+    if Chatter_publish(pubid, Ros_std_msgs_msg_String("@MAX@")) != 0 { return 18 }
+    if Chatter_publish(pubid, Ros_std_msgs_msg_String("done")) != 0 { return 19 }
+    let tick = ros_timer(node, 250)
+    let delay = ros_next(node, tick, 1000).wait
+    if ros_live(node) != 0 { return 20 }
+    let closed = ros_close(node, 1000).wait
+    return closed
+}

@@ -68,7 +68,7 @@ pub struct Metrics {
 }
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
-struct Hold {
+pub struct Hold {
     epoch: Arc<Epoch>,
     size: usize,
     metrics: Arc<Metrics>,
@@ -96,6 +96,42 @@ impl Drop for Hold {
         live.0 -= 1;
         live.1 -= self.size;
         self.metrics.released.fetch_add(1, Release);
+    }
+}
+
+/// Clone into executor callbacks. All handles share the frame ledger.
+#[derive(Clone)]
+pub struct Account {
+    epoch: Arc<Epoch>,
+    metrics: Arc<Metrics>,
+}
+
+impl Session {
+    pub fn account(&self) -> Account {
+        Account {
+            epoch: self.epoch.clone(),
+            metrics: Arc::default(),
+        }
+    }
+}
+
+impl Account {
+    pub fn reserve(&self, bytes: usize) -> Result<Hold> {
+        Hold::acquire(&self.epoch, bytes, &self.metrics)
+    }
+}
+
+impl Hold {
+    /// Charge before allocating variable-width storage for this record.
+    pub fn grow(&mut self, bytes: usize) -> Result<()> {
+        let mut live = self.epoch.resident.lock().unwrap();
+        self.epoch.check()?;
+        if bytes > (64 << 20) - live.1 {
+            return Err(Failure::ResourceLimit);
+        }
+        live.1 += bytes;
+        self.size += bytes;
+        Ok(())
     }
 }
 
