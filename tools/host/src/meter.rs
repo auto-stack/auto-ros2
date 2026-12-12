@@ -48,3 +48,8 @@ pub extern "C" fn report() {
         );
     }
 }
+
+// POSIX only preserves the low byte. A nonzero Auto return must stay a failure.
+pub fn exit_status(value: i32) -> i32 {
+    u8::try_from(value).map(i32::from).unwrap_or(1)
+}

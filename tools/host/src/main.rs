@@ -153,7 +153,7 @@ fn main() -> Result<(), String> {
                 entry.push_str("a2x_runtime::a2x_sched_drain();\n");
             }
             entry.push_str(r#"meter::report();
-match result {Ok(0)=>{},Ok(v)=>std::process::exit(v),Err(t)=>{eprintln!("a2r trap: {}",t.name());std::process::exit(70);}}
+match result {Ok(0)=>{},Ok(v)=>std::process::exit(meter::exit_status(v)),Err(t)=>{eprintln!("a2r trap: {}",t.name());std::process::exit(70);}}
 }"#);
             fs::write(out.join("main.rs"), entry).map_err(|e| e.to_string())?;
             fs::write(out.join("meter.rs"), include_str!("meter.rs")).map_err(|e| e.to_string())
@@ -171,7 +171,7 @@ match result {Ok(0)=>{},Ok(v)=>std::process::exit(v),Err(t)=>{eprintln!("a2r tra
             } = out
             {
                 if v != 0 {
-                    std::process::exit(v);
+                    std::process::exit(meter::exit_status(v));
                 }
                 Ok(())
             } else {

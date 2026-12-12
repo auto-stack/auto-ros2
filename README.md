@@ -145,8 +145,10 @@ ros2 launch auto_lab inspect.launch.py backend:=a2r
 ```
 
 For another package, adapt the package.xml and CMakeLists.txt in
-fixtures/auto_lab. Put one complete program per src/*.at file. The build
-prepends interfaces.at and installs two commands per program under
+fixtures/auto_lab. Put one complete program per src/*.at file. Use lowercase names starting with a letter,
+followed by letters, digits or underscores. The SDK reserves interfaces.at.
+Return an int from main. Codes 0 through 255 map directly to process status,
+all other values map to failure (1). The build prepends interfaces.at and installs two commands per program under
 lib/<package>. The AV host executes the combined source. A2R lowers it at
 build time and runs a native binary. Both load the same typed provider.
 The runtime, dependency hashes and per-application hashes live under
@@ -156,3 +158,19 @@ compiler, ACE revision or linked libraries change. Use a fresh install prefix
 when deleting or renaming programs. See [the supported operations](runtime.md)
 before adding a program. Generating a schema alone does not register new
 topic, service or action endpoints in this provider.
+
+## Regression controls and measurement
+
+With AUTO_ROS_SDK set, run `bash tools/check-package-build "$A/controls"`
+once in a fresh scratch directory, then run
+`python3 tests/package_status.py "$A/controls"` without AUTO_ROS_METER.
+This checks reserved names, repeat builds and out-of-range exit status.
+
+For installed measurements run `python3 tools/measure-installed --samples 10`.
+Each round uses separate rclpy, AV and A2R relay processes. The latter two
+also run with forced materialization. Each sample covers the same reliable
+depth-three image and cloud traffic. Round trips include loopback, Python
+and polling overhead. Throughput is the reciprocal of mean round-trip time.
+The child CPU and peak RSS include process startup and the ROS launcher when
+used. For ten samples the nearest-rank p95 and p99 are both the maximum.
+These functional samples are unsuitable for hardware latency guarantees.

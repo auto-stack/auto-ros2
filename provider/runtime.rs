@@ -723,3 +723,16 @@ pub fn ros_cdr_size(node: i32, key: i32) -> i32 {
         Ok(std::hint::black_box(bytes).len() as i32)
     }))
 }
+
+// auto-ffi fn ros_same_payload symbol=ros2.same_payload.v1 form=pure ret=i32
+pub fn ros_same_payload(node: i32, left: i32, right: i32) -> i32 {
+    code(with(node, |s| {
+        let same = if let Ok(f) = s.get::<Frame<Image>>(left) {
+            f.shares_payload(&s.session, s.get(right)?)?
+        } else {
+            s.get::<Frame<PointCloud2>>(left)?
+                .shares_payload(&s.session, s.get(right)?)?
+        };
+        Ok(i32::from(same))
+    }))
+}

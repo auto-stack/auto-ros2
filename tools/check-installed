@@ -17,9 +17,9 @@ args = parser.parse_args()
 assert os.environ["ROS_LOCALHOST_ONLY"] == "1"
 assert Path(os.environ["TMPDIR"]).is_absolute()
 tests = Path(__file__).resolve().parents[1] / "tests"
-cases = {}
+cases = {"matrix-native": ["installed.py", "matrix", "native"]}
 for backend in ("av", "a2r"):
-    for case in ("consumer", "data", "cost", "lifecycle", "matrix", "inspect", "launch"):
+    for case in ("consumer", "data", "cost", "lifecycle", "matrix", "fallback", "inspect", "launch"):
         cases[f"{case}-{backend}"] = ["installed.py", case, backend]
     for case in ("bag", "rviz"):
         cases[f"{case}-{backend}"] = ["ros_tools.py", backend, case]
@@ -40,6 +40,6 @@ for name, (script, *params) in cases.items():
     print(name, f"{elapsed:.4f}", result.returncode, result.stdout, flush=True)
     result.check_returncode()
     assert elapsed < 10
-    if script != "admission.py":
+    if script != "admission.py" and name != "matrix-native":
         assert re.search(r"host_allocs=[1-9]\d* host_large=0 host_bytes=0", result.stdout), name
 print("passed", len(cases), "total", time.monotonic() - start)

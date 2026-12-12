@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+"""Compare identical Image and PointCloud2 round trips on a prepared installation."""
+import argparse
+from math import ceil
+from pathlib import Path
+import re
+from statistics import mean
+import subprocess
+import sys
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--domain", type=int, default=84)
+parser.add_argument("--prepared", type=Path)
+parser.add_argument("--samples", type=int, default=10)
+args = parser.parse_args()
+assert args.samples > 0
+driver = Path(__file__).with_name("check-installed")
+cmd = [sys.executable, driver, "--domain", str(args.domain)]
+if args.prepared:
+    cmd = [sys.executable, args.prepared / "suite.pyc", "--domain", str(args.domain),
+           "--prepared", str(args.prepared)]
+sizes = [65536, 1048576, 4194304, 16]
+names = ["matrix-native", "matrix-av", "fallback-av", "matrix-a2r", "fallback-a2r"]
+data = {name: [] for name in names}
+for i in range(args.samples):
+    for name in names:
+        result = subprocess.run(cmd + ["--case", name], text=True, stdout=subprocess.PIPE)
+        if result.returncode:
+            print(result.stdout, file=sys.stderr)
+            result.check_returncode()
+        rows = re.findall(r"(\d+) [0-9a-f]{64} ([0-9.]+)", result.stdout)
+        assert [int(size) for size, _ in rows] == sizes
+        cpu, rss = re.search(r"cpu_ms peak_rss_kib ([0-9.]+) (\d+)", result.stdout).groups()
+        data[name].append(([float(t) for _, t in rows], float(cpu), int(rss)))
+        print(i, name, data[name][-1], flush=True)
+
+for name, records in data.items():
+    timings, cpu, rss = zip(*records)
+    print(name, "mean_cpu_ms", round(mean(cpu), 2), "peak_rss_kib", max(rss))
+    for size, samples in zip(sizes, zip(*timings)):
+        percentiles = [sorted(samples)[ceil(len(samples) * p / 100) - 1] for p in (50, 95, 99)]
+        print(size, "p50/p95/p99_ms", percentiles, "round_trips_per_s", round(1000 / mean(samples), 2))

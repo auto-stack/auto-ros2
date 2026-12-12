@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Build-time regression controls. Run separately from the installed test suite.
+set -euo pipefail
+sdk=${AUTO_ROS_SDK:?absolute SDK prefix required}
+work=${1:?fresh scratch directory required}
+[[ $sdk = /* && $work = /* ]]
+mkdir "$work"
+mkdir "$work/src"
+cat >"$work/src/interfaces.at" <<'AT'
+task Listener {
+    on {
+        n int -> { reply(n + 1) }
+    }
+}
+fn main() int {
+    let node = ros_open("status", "/lab")
+    let closed = ros_close(node, 1000).wait
+    return 256
+}
+AT
+build() {
+    python3 "$sdk/application.py" build "$sdk" "$work/src" "$work/out" checks
+}
+if build 2>"$work/rejected"; then exit 1; fi
+grep -F "invalid-application: interfaces" "$work/rejected"
+test ! -e "$work/out"
+mv "$work/src/interfaces.at" "$work/src/package.at"
+cp "$work/src/package.at" "$work/src/previous.at"
+build
+build
+test ! -e "$work/out/generated.rs"
+test ! -e "$work/out/main.rs"

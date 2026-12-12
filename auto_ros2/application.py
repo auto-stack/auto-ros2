@@ -190,11 +190,11 @@ def build(root, src, dest, package):
         manifest = dict(runtime=sha(out / LOCK), applications={})
         for source in inputs:
             name = source.stem
-            if not re.fullmatch("[a-z][a-z0-9_]*", name):
+            if source.name in CORE or not re.fullmatch("[a-z][a-z0-9_]*", name):
                 raise ValueError(f"invalid-application: {name}")
             app = out / source.name
             app.write_bytes((out / "interfaces.at").read_bytes() + source.read_bytes())
-            generated = Path(temp) / name
+            generated = Path(temp) / "generated" / name
             subprocess.run(host(out, "a2r", app) + [generated], check=True, timeout=90)
             binary = out / (name + ".bin")
             compile_program(out, generated, binary)

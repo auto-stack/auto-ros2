@@ -5,6 +5,8 @@ task Listener {
 }
 fn main() int {
     let node = ros_open("matrix", "/lab")
+    let param = ros_integer(node, "policy", 0)
+    let policy = ros_value(node, ros_get(node, param)).as(int)
     let confirmed = ros_subscribe(node, "ack", 3, 1)
     let images = ros_subscribe(node, "images", 1, 1)
     let clouds = ros_subscribe(node, "clouds", 2, 1)
@@ -16,7 +18,9 @@ fn main() int {
     let reset = ros_meter(0)
     let packet_a = ros_receive(node, images, 4000).wait
     let frame_a = view_at(packet_a, 0) + view_at(packet_a, 1) * 256 + view_at(packet_a, 2) * 65536 + view_at(packet_a, 3) * 16777216
-    let owner_a = ros_retain(node, frame_a, 0)
+    let owner_a = ros_retain(node, frame_a, policy)
+    print(ros_same_payload(node, frame_a, owner_a))
+    print(ros_stat(node, 0, 1))
     view_close(packet_a)
     let paused_a = h.ask(0).wait
     print(ros_row_sum(node, frame_a, 0, ""))
@@ -28,7 +32,9 @@ fn main() int {
     print(ros_release(node, owner_a))
     let packet_b = ros_receive(node, images, 4000).wait
     let frame_b = view_at(packet_b, 0) + view_at(packet_b, 1) * 256 + view_at(packet_b, 2) * 65536 + view_at(packet_b, 3) * 16777216
-    let owner_b = ros_retain(node, frame_b, 0)
+    let owner_b = ros_retain(node, frame_b, policy)
+    print(ros_same_payload(node, frame_b, owner_b))
+    print(ros_stat(node, 0, 1))
     view_close(packet_b)
     let paused_b = h.ask(1).wait
     print(ros_row_sum(node, frame_b, 0, ""))
@@ -40,7 +46,9 @@ fn main() int {
     print(ros_release(node, owner_b))
     let packet_c = ros_receive(node, images, 4000).wait
     let frame_c = view_at(packet_c, 0) + view_at(packet_c, 1) * 256 + view_at(packet_c, 2) * 65536 + view_at(packet_c, 3) * 16777216
-    let owner_c = ros_retain(node, frame_c, 0)
+    let owner_c = ros_retain(node, frame_c, policy)
+    print(ros_same_payload(node, frame_c, owner_c))
+    print(ros_stat(node, 0, 1))
     view_close(packet_c)
     let paused_c = h.ask(2).wait
     print(ros_row_sum(node, frame_c, 0, ""))
@@ -52,7 +60,9 @@ fn main() int {
     print(ros_release(node, owner_c))
     let packet_d = ros_receive(node, clouds, 4000).wait
     let frame_d = view_at(packet_d, 0) + view_at(packet_d, 1) * 256 + view_at(packet_d, 2) * 65536 + view_at(packet_d, 3) * 16777216
-    let owner_d = ros_retain(node, frame_d, 0)
+    let owner_d = ros_retain(node, frame_d, policy)
+    print(ros_same_payload(node, frame_d, owner_d))
+    print(ros_stat(node, 0, 1))
     view_close(packet_d)
     let paused_d = h.ask(3).wait
     print(ros_row_sum(node, frame_d, 0, ""))

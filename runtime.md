@@ -37,6 +37,9 @@ Install the lab_interfaces overlay before generating the schema.
   typed frame. ros_image allocates an exclusive mono8 output. ros_fill writes
   a byte, ros_publish consumes the output. The generic Rust Writer also
   supports PointCloud2. Unknown layouts fail validation.
+* ros_same_payload(node, left, right) compares two live buffers of the same
+  message type. It returns 1 for the same storage, 0 for distinct storage
+  and rejects empty payloads. No pointer crosses the ABI.
 * ros_clone_frame(node, key) returns another owned frame after an explicit
   deep copy. ros_cdr_size(node, key) encodes one Image as little-endian
   CDR1 and returns its byte length. Both operations are opt-in.

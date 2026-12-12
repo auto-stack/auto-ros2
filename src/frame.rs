@@ -119,6 +119,15 @@ impl<M: Payload> Frame<M> {
     pub fn size(&self) -> usize {
         self.0._hold.size
     }
+    /// Compare two live buffers without exporting an address or a borrow.
+    pub fn shares_payload(&self, session: &Session, other: &Self) -> Result<bool> {
+        self.0._hold.epoch.matches(session)?;
+        other.0._hold.epoch.matches(session)?;
+        if self.size() == 0 || other.size() == 0 {
+            return Err(Failure::Rejected);
+        }
+        Ok(std::ptr::eq(self.0.data.bytes(), other.0.data.bytes()))
+    }
     pub fn read<R>(
         &self,
         session: &Session,
