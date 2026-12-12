@@ -1,0 +1,17 @@
+task Listener {
+    on {
+        n int -> { reply(n + 1) }
+    }
+}
+fn main() int {
+    let node = ros_open("second", "/bindings")
+    let endpoint = Chatter_publisher(node, "second", 1)
+    if endpoint.key < 1 { return 4 }
+    let timer = ros_timer(node, 650)
+    let tick = ros_next(node, timer, 2000).wait
+    if tick < 1 { return 5 }
+    let seen = ros_graph(node, "/bindings/second")
+    let done = ros_close(node, 1000).wait
+    if seen != 1 { return 6 }
+    return done
+}

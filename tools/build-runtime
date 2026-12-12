@@ -9,8 +9,19 @@ out=${1:?provide an absolute output directory}
 mkdir -p "$out/src"
 cargo build --locked --offline --manifest-path "$sdk/tools/host/Cargo.toml"
 host=$CARGO_TARGET_DIR/debug/ros-host
+features=true
+profile=(--features legacy)
 rustc -Vv >"$out/rustc-id"
-cp "$sdk/provider/runtime.rs" "$out/provider.rs"
+if [[ -f "$(dirname "$ROS_BINDINGS")/endpoints.rs" ]]; then
+  bindings=$(dirname "$ROS_BINDINGS")
+  features=false
+  profile=()
+  export CARGO_TARGET_DIR="$CARGO_TARGET_DIR/projects/$(basename "$bindings")"
+  mkdir -p "$CARGO_TARGET_DIR/debug"
+  cat "$sdk/provider/project.rs" "$sdk/provider/common.rs" "$bindings/endpoints.rs" >"$out/provider.rs"
+else
+  cat "$sdk/provider/runtime.rs" "$sdk/provider/common.rs" >"$out/provider.rs"
+fi
 cp "$sdk/provider/meter.rs" "$sdk/provider/server.rs" "$out/src/"
 lib=$CARGO_TARGET_DIR/debug/libauto_ros_provider.so
 "$host" shim "$out/provider.rs" "$(cat "$out/rustc-id")" "$lib" "$out/src/lib.rs"
@@ -22,10 +33,12 @@ edition = "2021"
 publish = false
 [lib]
 crate-type = ["cdylib"]
+[features]
+legacy = []
 [profile.dev]
 debug = 0
 [dependencies]
-auto-ros2 = { path = "$sdk" }
+auto-ros2 = { path = "$sdk", default-features = $features }
 rclrs = "=0.8.0"
 ros-env = "=0.3.0"
 async-std = "=1.13.2"
@@ -33,7 +46,7 @@ EOF
 # Keep the DSO mapped while the process-wide async runtime exits.
 echo 'fn main(){println!("cargo:rustc-link-arg=-Wl,-z,nodelete");}' >"$out/build.rs"
 cp "$sdk/provider/Cargo.lock" "$out/Cargo.lock"
-cargo build --offline --locked --manifest-path "$out/Cargo.toml"
+cargo build --offline --locked --manifest-path "$out/Cargo.toml" "${profile[@]}"
 cp "$lib" "$out/"
 cp "$host" "$out/"
 cp "$(dirname "$ROS_BINDINGS")/interfaces.at" "$out/"

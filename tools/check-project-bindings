@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+"""Exercise prebuilt per-project providers. Never launch a compiler or build here."""
+import argparse
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from auto_ros2 import application as app, endpoints as ep
+
+TWIST = "geometry_msgs/msg/Twist"
+VECTOR = "geometry_msgs/msg/Vector3"
+SUM = "example_interfaces/srv/AddTwoInts"
+TEXT = "std_msgs/msg/String"
+PACKAGE = "auto_minimal"
+RUNTIME = Path("share") / PACKAGE / "auto"
+
+
+def reject(reason, operation, *args):
+    try:
+        operation(*args)
+    except ValueError as error:
+        assert reason in str(error), (reason, str(error))
+        return str(error)
+    raise AssertionError(f"accepted: {reason}")
+
+
+def project(directory, entries):
+    deps = ["geometry_msgs", "example_interfaces", "action_tutorials_interfaces", "std_msgs"]
+    (directory / "package.xml").write_text(
+        "<package>" + "".join(f"<depend>{pkg}</depend>" for pkg in deps) + "</package>")
+    manifest = directory / ep.MANIFEST
+    manifest.write_text(json.dumps(dict(version=1, interfaces=entries)))
+    return manifest
+
+
+def selection(base):
+    entries = [{"type": f"{pkg}/action/Fibonacci", "as": alias, "roles": ["server", "client"]}
+               for pkg, alias in (("example_interfaces", "Example"),
+                                  ("action_tutorials_interfaces", "Tutorial"))]
+    entries.append({"type": TWIST, "roles": ["publisher"]})
+    path = project(base, entries)
+    lock, records, _ = ep.describe(base)
+    assert VECTOR in records and all(r["type"] != VECTOR for r in lock["interfaces"])
+    assert len(lock["interfaces"]) == 3 and sum(len(r["roles"]) for r in lock["interfaces"]) == 5
+    path.write_text(json.dumps(dict(interfaces=[{**r, "roles": r["roles"][::-1]}
+                                                for r in entries[::-1]], version=1), indent=4))
+    assert ep.describe(base)[0] == lock
+    single = entries[-1]
+    for bad, reason in [
+        ({"roles": []}, "roles"), ({"roles": ["server"]}, "roles"),
+        ({"roles": ["publisher"] * 2}, "roles"), ({"special": True}, "unknown field"),
+        ({"type": "other/msg/Twist"}, "missing direct dependency"),
+        ({"as": "main"}, "reserved"), ({"as": "3x"}, "invalid"),
+        ({"as": "Example"}, "conflicting"), ({"as": "Example_client_Endpoint"}, "conflicting"),
+        ({"type": entries[0]["type"], "roles": ["server"]}, "conflicting"),
+    ]:
+        item = {**single, **bad}
+        project(base, entries[:2] + [item])
+        message = reject(reason, ep.selection, base)
+        assert "interfaces[2]" in message and item["type"] in message
+    project(base, [single])
+    path.write_text(path.read_text().replace('"roles":', '"roles":[],"roles":'))
+    assert TWIST in reject("duplicate key", ep.selection, base)
+    path.write_text('{"version": 2, "interfaces": []}')
+    reject("version", ep.selection, base)
+    assert not (base / ep.LOCK).exists()
+
+
+def lock_drift(base):
+    roots = [{"type": TWIST, "roles": ["publisher"]}, {"type": SUM, "roles": ["client"]}]
+    project(base, roots)
+    old, records, _ = ep.describe(base)
+    reject("missing-lock", ep.check_lock, base, old, "check")
+    reject("unsupported-operation", ep.operations, old, records)
+    original = os.environ["AMENT_PREFIX_PATH"]
+    with contextlib.redirect_stderr(io.StringIO()):
+        ep.check_lock(base, old, "init")
+    path = base / ep.LOCK
+    saved = path.read_bytes()
+    reject("lock-exists", ep.check_lock, base, old, "init")
+    # Same package+type names in two real ament prefixes with a changed dependency.
+    source = Path(ep.model.get_package_prefix("geometry_msgs"))
+    overlay = base / "overlay"
+    for relative in ["share/ament_index/resource_index/packages/geometry_msgs",
+                     "lib/libgeometry_msgs__rosidl_typesupport_c.so"]:
+        (overlay / relative).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source / relative, overlay / relative)
+    shutil.copytree(source / "share/geometry_msgs", overlay / "share/geometry_msgs")
+    changed = overlay / "share/geometry_msgs/msg/Vector3.msg"
+    with changed.open("a") as stream:
+        stream.write("\n# local revision\n")
+    with mock.patch.dict(os.environ, AMENT_PREFIX_PATH=f"{original}:{overlay}"):
+        assert ep.describe(base)[0] == old
+    with mock.patch.dict(os.environ, AMENT_PREFIX_PATH=f"{overlay}:{original}"):
+        new, _, native = ep.describe(base)
+        assert native["rust"]["geometry_msgs"]["prefix"] == 0
+        for key in (VECTOR, TWIST):
+            assert old["identities"][key] != new["identities"][key]
+        assert old["identities"][SUM] == new["identities"][SUM]
+        diff = io.StringIO()
+        with contextlib.redirect_stderr(diff):
+            reject("stale-project-lock", ep.check_lock, base, new, "check")
+            assert path.read_bytes() == saved
+            diff.truncate(0)
+            ep.check_lock(base, new, "update")
+        assert VECTOR in diff.getvalue() and json.loads(path.read_bytes()) == new
+        ep.check_lock(base, ep.describe(base)[0], "check")
+        shutil.move(overlay / "share/geometry_msgs/rust", base / "other-rust")
+        reject("shadowed-rust-interface", ep.describe, base)
+    variants = []
+    for alias, roles in (("Move", ["publisher"]), ("Move", ["subscription"]),
+                         ("Speed", ["subscription"])):
+        project(base, [{"type": TWIST, "as": alias, "roles": roles}])
+        lock, data, _ = ep.describe(base)
+        first = ep.operations(lock, data)
+        assert first == ep.operations(lock, data)
+        assert len(first[0]) == 1 and first[0][0]["type"] == TWIST
+        variants.append(ep.model.canonical(first))
+    assert len(set(variants)) == 3
+    with contextlib.redirect_stderr(io.StringIO()):
+        reject("stale-project-lock", ep.check_lock, base, lock, "check")
+    project(base, [{"type": TEXT, "as": "RosI16", "roles": ["publisher"]}])
+    reject("conflicts with SDK", ep.describe, base)
+
+
+def checked(root):
+    contract = json.loads((root / "endpoints.json").read_bytes())
+    assert contract["abi"] == ep.ABI
+    for file, digest in contract["inputs"].items():
+        if app.sha(ep.SDK / file) != digest:
+            raise ValueError(f"stale-preparation: {file}")
+    assert "lab_interfaces" not in contract["native"]["rust"]
+    assert contract["rows"][0]["type"] == TEXT
+    return contract
+
+
+def command(prefix, program, backend):
+    # No compiler, project, provider or user site on the installed search path.
+    env = {k: v for k, v in os.environ.items()
+           if k.startswith(("ROS_", "RMW_", "LD_", "LANG", "PYTHON", "HOME", "TMPDIR"))}
+    env.update(PATH="/opt/ros/humble/bin:/usr/bin:/bin",
+               AMENT_PREFIX_PATH=f"{prefix}:/opt/ros/humble",
+               PYTHONPATH=os.pathsep.join(p for p in os.getenv("PYTHONPATH", "").split(":")
+                                          if p.startswith("/opt/ros/humble/")))
+    return subprocess.Popen(["ros2", "run", PACKAGE, f"{program}_{backend}"],
+                            env=env, cwd=prefix, start_new_session=True)
+
+
+def observe(prefix, node):
+    import signal
+    from rclpy.utilities import ok
+    for backend in ("av", "a2r"):
+        pending = {}
+        try:
+            for name in ("first", "second"):
+                pending[name] = command(prefix, name, backend)
+            seen = set()
+            deadline = time.monotonic() + 3
+            while ok() and time.monotonic() < deadline and len(seen) < 2:
+                for name in pending:
+                    info = node.get_publishers_info_by_topic(f"/bindings/{name}")
+                    if any(p.node_name == name and p.node_namespace == "/bindings"
+                           and p.topic_type == TEXT for p in info):
+                        seen.add(name)
+                time.sleep(.01)
+            assert seen == set(pending), (seen, backend)
+            for proc in pending.values():
+                assert proc.wait(timeout=2) == 0
+            deadline = time.monotonic() + 1
+            while any(node.count_publishers(f"/bindings/{s}") for s in pending):
+                assert time.monotonic() < deadline, "publisher survived close"
+                time.sleep(.01)
+        finally:
+            for proc in pending.values():
+                if proc.poll() is None:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                    proc.wait()
+
+
+def installed(base):
+    import rclpy
+    prefix = Path(os.environ["PROJECT_INSTALL"])
+    contract = checked(prefix / RUNTIME)
+    assert len(contract["rows"]) == 1
+    assert contract["rows"][0]["role"] == "publisher"
+    rclpy.init(args=[])
+    node = rclpy.create_node("project_observer")
+    try:
+        observe(prefix, node)
+        moved = base / "relocated"
+        shutil.copytree(prefix, moved)
+        observe(moved, node)
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+def admission(base):
+    prefix = base / "installed"
+    shutil.copytree(os.environ["PROJECT_INSTALL"], prefix)
+    root = prefix / RUNTIME
+    other = Path(os.environ["OTHER_INSTALL"]) / RUNTIME
+    control, alternate = checked(root), checked(other)
+    assert control["schema"] == alternate["schema"] and control["rows"] != alternate["rows"]
+    assert app.sha(root / app.LIB) != app.sha(other / app.LIB)
+
+    def hashes():
+        return {p.relative_to(prefix): app.sha(p) for p in prefix.rglob("*") if p.is_file()}
+
+    old = hashes()
+    with mock.patch.object(app.os, "execv", side_effect=AssertionError("executed")):
+        for backend in ("av", "a2r"):
+            for name in (app.LIB, "endpoints.at", "endpoints.rs", ep.LOCK):
+                path = root / name
+                path.rename(base / name)
+                if name == app.LIB:
+                    shutil.copyfile(other / name, path)
+                reject("missing-or-stale-artifact", app.run, root, "first", backend, [])
+                (base / name).replace(path)
+            library = "libstd_msgs__rosidl_typesupport_fastrtps_c.so"
+            (base / library).write_bytes(b"invalid")
+            with mock.patch.dict(os.environ, LD_LIBRARY_PATH=f"{base}:{os.environ['LD_LIBRARY_PATH']}"):
+                reject("shadowed-type-support", app.run, root, "first", backend, [])
+    # Fail the second rename after moving the previous output. Check the real
+    # recovery path, including execution of the restored package.
+    stage = base / "staging"
+    stage.mkdir()
+    (stage / "candidate").mkdir()
+    rename = Path.rename
+
+    def inject(path, target):
+        if path == stage / "candidate":
+            assert not prefix.exists()
+            raise OSError("publish-injected")
+        return rename(path, target)
+
+    with mock.patch.object(Path, "rename", inject):
+        try:
+            app.publish(stage / "candidate", prefix, PACKAGE)
+        except OSError as error:
+            assert str(error) == "publish-injected"
+        else:
+            raise AssertionError("publish injection did not fire")
+    assert sorted(p.name for p in stage.iterdir()) == ["candidate"]
+    assert old == hashes()
+    restored = command(prefix, "first", "av")
+    try:
+        assert restored.wait(timeout=3) == 0
+    finally:
+        if restored.poll() is None:
+            import signal
+            os.killpg(restored.pid, signal.SIGKILL)
+            restored.wait()
+
+
+def main():
+    start = time.monotonic()
+    cases = {"V-01": selection, "V-02": lock_drift, "V-03": installed, "V-04": admission}
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--case", choices=cases)
+    arg = parser.parse_args()
+    if not __debug__ or os.environ.get("ROS_LOCALHOST_ONLY") != "1":
+        sys.exit("requires assertions and isolated loopback")
+    if arg.case:
+        cases = {arg.case: cases[arg.case]}
+    print(f"select={len(cases)} discovery={time.monotonic()-start:.6f}", flush=True)
+    for label, test in cases.items():
+        before = time.monotonic()
+        try:
+            with tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"]) as tmp:
+                test(Path(tmp))
+        finally:
+            elapsed = time.monotonic() - before
+            print(f"{label} including cleanup={elapsed:.6f}", flush=True)
+        assert elapsed <= 10, label
+    print(f"passed={len(cases)} total={time.monotonic()-start:.6f}")
+
+
+if __name__ == "__main__":
+    main()

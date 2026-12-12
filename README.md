@@ -174,3 +174,48 @@ and polling overhead. Throughput is the reciprocal of mean round-trip time.
 The child CPU and peak RSS include process startup and the ROS launcher when
 used. For ten samples the nearest-rank p95 and p99 are both the maximum.
 These functional samples are unsuitable for hardware latency guarantees.
+
+## Build endpoint factories for an application package
+
+The opt-in `ros2-humble.v2` path builds a provider per application package.
+It requires the SDK checkout and the sibling language checkout at build time.
+Start with a fresh Humble shell and the offline dependencies described above.
+The `auto_minimal` example needs std_msgs with native Rust support and no lab overlay.
+
+```bash
+source /opt/ros/humble/setup.bash
+export AUTO_ROS_SDK="$PWD/tools" CARGO_TARGET_DIR="$A/target"
+export ROS_LOCALHOST_ONLY=1 ROS_DOMAIN_ID=89 PYTHONDONTWRITEBYTECODE=1
+cp -r fixtures/auto_minimal "$A/app"
+python3 -m auto_ros2.endpoints init "$A/app"
+python3 -m auto_ros2.endpoints check "$A/app"
+colcon --log-base "$A/log-app" build --paths "$A/app" \
+  --build-base "$A/build-app" --install-base "$A/install-app"
+source "$A/install-app/setup.bash"
+ros2 run auto_minimal first_av
+ros2 run auto_minimal second_a2r
+```
+
+Keep `ros2.bindings.json` and `ros2.bindings.lock` beside `package.xml`.
+Declare each root package with `depend` or `exec_depend`. The manifest has
+version 1 and a nonempty interfaces array. Set type to the full ROS name,
+as to an optional identifier and roles to publisher/subscription for messages
+or client/server for services and actions. The lock covers selected roots,
+roles, aliases, data dependencies and native Rust packages. Review differences
+with `check` before `update`. Reordering entries has no effect.
+
+The current project provider creates ordinary message endpoint factories only.
+A generated `Chatter_publisher(node, topic, flags)` returns an endpoint whose
+key must be positive. The example checks actual ROS discovery before closing.
+Data transfer, service/action operations and view fields are not yet available
+through this new path. Existing `auto_lab` programs retain the v1 API.
+Run installed packages with the same ROS dependencies. A compiler and SDK
+sources are not needed at runtime. Keep separate install prefixes for
+different projects and clean the prefix when removing applications.
+
+For the prepared `python3 tools/check-project-bindings` suite, build another
+copy with both publisher and subscription selected, initialized separately.
+Set PROJECT_INSTALL and OTHER_INSTALL to the respective installed
+`auto_minimal` package prefixes. Use the base Humble environment without
+the lab overlay, an absolute TMPDIR, an isolated domain and loopback.
+Select individual cases with `--case V-01` through `--case V-04`.

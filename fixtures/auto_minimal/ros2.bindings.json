@@ -1,0 +1,1 @@
+{"version": 1, "interfaces": [{"type": "std_msgs/msg/String", "roles": ["publisher"], "as": "Chatter"}]}

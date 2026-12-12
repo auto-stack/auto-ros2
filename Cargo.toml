@@ -7,6 +7,10 @@ publish = false
 [profile.dev]
 debug = 0
 
+[features]
+default = ["sensors"]
+sensors = []
+
 [dependencies]
 ros-env = "=0.3.0"
 rclrs = "=0.8.0"

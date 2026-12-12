@@ -18,6 +18,8 @@ HOST = "ros-host"
 CORE = [LIB, HOST, "provider.rs", "rustc-id", "interfaces.at", "bindings.rs",
         "schema.json", "application.py", "provider.lock", "host.lock"]
 LOCK = "runtime.json"
+PROJECT_ABI = "ros2-humble.v2"
+EXTRA = ["endpoints.json", "endpoints.rs", "endpoints.at", "ros2.bindings.lock"]
 
 
 def sha(path):
@@ -69,15 +71,18 @@ def linked(binary):
             re.findall(r"^\s*(\S+) => (/.*?) \(0x", proc.stdout, re.MULTILINE)}
 
 
-def dynamic_support(provider):
+def dynamic_support(provider, root):
     from ament_index_python.packages import get_package_prefix
     libs = {}
-    suffix = "__rosidl_generator_c.so"
-    search = [Path(d) for d in os.getenv("LD_LIBRARY_PATH", "").split(":") if d]
+    # A small message may only reference typesupport_c directly. Fast DDS
+    # loads the concrete implementation at first use, after ELF inspection.
+    packages = {key.split("/")[0] for key in json.loads((root / "schema.json").read_bytes())}
     for file in provider:
-        if not file.endswith(suffix):
-            continue
-        pkg = file[3:-len(suffix)]
+        for suffix in ("__rosidl_generator_c.so", "__rosidl_typesupport_c.so"):
+            if file.startswith("lib") and file.endswith(suffix):
+                packages.add(file[3:-len(suffix)])
+    search = [Path(d) for d in os.getenv("LD_LIBRARY_PATH", "").split(":") if d]
+    for pkg in sorted(packages):
         name = "lib" + pkg + "__rosidl_typesupport_fastrtps_c.so"
         lib = Path(get_package_prefix(pkg)) / "lib" / name
         selected = next((d / name for d in search if (d / name).is_file()), None)
@@ -102,7 +107,34 @@ def seal(sdk, root, schema):
     target()
     from auto_ros2.schema import admit_set
     records = json.loads((schema / "schema.json").read_bytes())
-    admit_set(schema, {k: v["identity"] for k, v in records.items()})
+    abi, files = ABI, CORE
+    identity = schema.name
+    if (schema / "endpoints.json").is_file():
+        from auto_ros2 import endpoints
+        from auto_ros2.schema import auto_source, rust_source, canonical, resolve
+        abi, files = PROJECT_ABI, CORE + EXTRA
+        contract = json.loads((schema / "endpoints.json").read_bytes())
+        lock = json.loads((schema / endpoints.LOCK).read_bytes())
+        current = resolve([r["type"] for r in lock["interfaces"]])
+        rows, auto, rust = endpoints.operations(lock, current)
+        identity = sha(schema / "schema.json")
+        if (sha(schema / "endpoints.json") != schema.name or contract["abi"] != abi
+                or contract["schema"] != identity or sha(schema / endpoints.LOCK) != contract["lock"]
+                or lock["abi"] != abi or lock["identities"] != {k: v["identity"] for k, v in current.items()}
+                or canonical(current) != (schema / "schema.json").read_bytes()
+                or auto_source(current).encode() != (root / "interfaces.at").read_bytes()
+                or rust_source(current).encode() != (schema / "bindings.rs").read_bytes()
+                or rows != contract["rows"] or auto.encode() != (schema / "endpoints.at").read_bytes()
+                or rust.encode() != (schema / "endpoints.rs").read_bytes()
+                or endpoints.native_inputs(current) != contract["native"]
+                or sha(root / HOST) != contract["host"]
+                or (root / "rustc-id").read_text() != contract["compiler"]
+                or any(sha(sdk / p) != h for p, h in contract["inputs"].items())):
+            raise ValueError("stale-project-inputs")
+        for name in EXTRA:
+            shutil.copyfile(schema / name, root / name)
+    else:
+        admit_set(schema, {k: v["identity"] for k, v in records.items()})
     for name in ("bindings.rs", "schema.json"):
         shutil.copyfile(schema / name, root / name)
     shutil.copyfile(__file__, root / "application.py")
@@ -111,33 +143,37 @@ def seal(sdk, root, schema):
     deps = linked(root / LIB)
     if "librcl.so" not in deps:
         raise ValueError("missing-rcl")
-    dump(root / LOCK, dict(abi=ABI, schema=schema.name,
-                           files={f: sha(root / f) for f in CORE},
+    dump(root / LOCK, dict(abi=abi, schema=identity,
+                           files={f: sha(root / f) for f in files},
                            provider=deps, host=linked(root / HOST), middleware=middleware(),
-                           fastdds=dynamic_support(deps)))
+                           fastdds=dynamic_support(deps, root)))
     verify(root)
 
 
 def verify(root):
     target()
     lock = json.loads((root / LOCK).read_bytes())
-    if lock.get("abi") != ABI:
+    if lock.get("abi") not in (ABI, PROJECT_ABI):
         raise ValueError("wrong-abi")
-    if set(lock["files"]) != set(CORE):
+    files = CORE + EXTRA if lock["abi"] == PROJECT_ABI else CORE
+    if set(lock["files"]) != set(files):
         raise ValueError("incomplete-runtime")
-    for name in CORE:
+    for name in files:
         if not (root / name).is_file() or sha(root / name) != lock["files"][name]:
             raise ValueError(f"missing-or-stale-artifact: {name}")
     if sha(root / "schema.json") != lock["schema"]:
         raise ValueError("stale-schema")
     interfaces(root)
-    if dynamic_support(lock["provider"]) != lock["fastdds"]:
+    if dynamic_support(lock["provider"], root) != lock["fastdds"]:
         raise ValueError("fastdds-type-support-version")
     if middleware() != lock["middleware"]:
         raise ValueError("middleware-version")
     for file, key in [(LIB, "provider"), (HOST, "host")]:
         if linked(root / file) != lock[key]:
             raise ValueError(f"library-version: {file}")
+
+
+    return files
 
 
 def host(root, mode, source):
@@ -170,7 +206,7 @@ def compile_program(out, generated, binary):
 
 
 def build(root, src, dest, package):
-    verify(root)
+    files = verify(root)
     if not re.fullmatch("[a-z][a-z0-9_]*", package):
         raise ValueError("invalid-package-name")
     if subprocess.check_output(["rustc", "-Vv"]) != (root / "rustc-id").read_bytes():
@@ -185,15 +221,18 @@ def build(root, src, dest, package):
         scripts = base / "lib" / package
         out.mkdir(parents=True)
         scripts.mkdir(parents=True)
-        for file in CORE + [LOCK]:
+        for file in files + [LOCK]:
             shutil.copy2(root / file, out / file)
         manifest = dict(runtime=sha(out / LOCK), applications={})
         for source in inputs:
             name = source.stem
-            if source.name in CORE or not re.fullmatch("[a-z][a-z0-9_]*", name):
+            if source.name in files or not re.fullmatch("[a-z][a-z0-9_]*", name):
                 raise ValueError(f"invalid-application: {name}")
             app = out / source.name
-            app.write_bytes((out / "interfaces.at").read_bytes() + source.read_bytes())
+            preamble = (out / "interfaces.at").read_bytes()
+            if "endpoints.at" in files:
+                preamble += (out / "endpoints.at").read_bytes()
+            app.write_bytes(preamble + source.read_bytes())
             generated = Path(temp) / "generated" / name
             subprocess.run(host(out, "a2r", app) + [generated], check=True, timeout=90)
             binary = out / (name + ".bin")
@@ -212,19 +251,24 @@ os.execv(sys.executable, [sys.executable, "-B", str(root / "application.py"), "r
 """)
                 launcher.chmod(0o755)
         dump(out / "apps.json", manifest)
-        # A new build directory is populated only after every app has linked.
-        if dest.exists():
-            if dest.is_symlink() or not (dest / "share" / package / "auto/apps.json").is_file():
-                raise ValueError("unmanaged-destination")
-            previous = Path(temp) / "previous"
-            dest.rename(previous)
-            try:
-                base.rename(dest)
-            except OSError:
-                previous.rename(dest)
-                raise
-        else:
+        publish(base, dest, package)
+
+
+def publish(base, dest, package):
+    """Move only fully linked bundles into the managed staging destination."""
+    # A new build directory is populated only after every app has linked.
+    if dest.exists():
+        if dest.is_symlink() or not (dest / "share" / package / "auto/apps.json").is_file():
+            raise ValueError("unmanaged-destination")
+        previous = base.parent / "previous"
+        dest.rename(previous)
+        try:
             base.rename(dest)
+        except OSError:
+            previous.rename(dest)
+            raise
+    else:
+        base.rename(dest)
 
 
 def run(root, name, backend, args):
@@ -264,7 +308,7 @@ def main():
         build(root, src.resolve(), dest.absolute(), str(package))
     else:
         verify(root)
-        print(ABI, sha(root / LOCK))
+        print(json.loads((root / LOCK).read_bytes())["abi"], sha(root / LOCK))
 
 
 if __name__ == "__main__":

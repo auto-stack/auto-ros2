@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.17)
+project(auto_minimal LANGUAGES C)
+find_package(ament_cmake REQUIRED)
+find_package(std_msgs REQUIRED)
+include("$ENV{AUTO_ROS_SDK}/AutoRos2.cmake")
+auto_ros2_applications("${CMAKE_CURRENT_SOURCE_DIR}/src" BINDINGS ros2.bindings.json)
+ament_package()

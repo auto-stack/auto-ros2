@@ -2,6 +2,7 @@
 use crate::layout::{Owner, View};
 use crate::session::{Epoch, Failure, Output, Profile, Result, Session};
 use rclrs::MessageIDL;
+#[cfg(feature = "sensors")]
 use ros_env::sensor_msgs::msg::rmw::{Image, PointCloud2};
 use std::collections::VecDeque;
 use std::sync::{
@@ -14,6 +15,7 @@ pub trait Payload: MessageIDL {
     fn bytes(&self) -> &[u8];
     fn checked(&self, id: Owner) -> Result<View<'_>>;
 }
+#[cfg(feature = "sensors")]
 impl Payload for Image {
     fn bytes(&self) -> &[u8] {
         &self.data
@@ -22,6 +24,7 @@ impl Payload for Image {
         crate::native::image(id, self).map_err(|_| Failure::InvalidLayout)
     }
 }
+#[cfg(feature = "sensors")]
 impl Payload for PointCloud2 {
     fn bytes(&self) -> &[u8] {
         &self.data
@@ -354,18 +357,20 @@ impl<M: Payload> Writer<M> {
 pub trait Writable: Payload {
     fn bytes_mut(&mut self) -> &mut [u8];
 }
+#[cfg(feature = "sensors")]
 impl Writable for Image {
     fn bytes_mut(&mut self) -> &mut [u8] {
         &mut self.data
     }
 }
+#[cfg(feature = "sensors")]
 impl Writable for PointCloud2 {
     fn bytes_mut(&mut self) -> &mut [u8] {
         &mut self.data
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "sensors"))]
 mod tests {
     use super::*;
     #[test]
@@ -394,6 +399,7 @@ mod tests {
 }
 
 /// Explicit CDR1 little-endian export. Native forwarding never calls this.
+#[cfg(feature = "sensors")]
 impl Frame<Image> {
     pub fn image_cdr(&self, session: &Session) -> Result<Vec<u8>> {
         self.0._hold.epoch.matches(session)?;
