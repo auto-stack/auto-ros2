@@ -1,0 +1,26 @@
+task Listener {
+    on {
+        n int -> { reply(n + 1) }
+    }
+}
+type ProbeNote { data Str }
+fn receive_note() ProbeNote {
+    let ticket = probe_wait(0).wait
+    let value = view_at(ticket, 0)
+    view_close(ticket)
+    if value != 42 { return ProbeNote("") }
+    return ProbeNote(echoed("新消息"))
+}
+fn main() int {
+    let text = receive_note()
+    let empty = echoed("")
+    let signed = -9223372036854775807i64 - 1i64
+    let wide = 18446744073709551615u64
+    if signed_edge(signed) != signed { return 11 }
+    if unsigned_edge(wide) != wide { return 12 }
+    if text.data.len_bytes() != 9 { return 13 }
+    if probe_drops(0) != 1 { return 14 }
+    if equal_text(text.data, "新消息") != 1 { return 15 }
+    if equal_text(empty, "") != 1 { return 16 }
+    return 0
+}

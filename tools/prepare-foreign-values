@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Explicit dev-only preparation. Uses no ROS crates or ROS interfaces.
+set -euo pipefail
+out=${1:?absolute output path}
+[[ $out = /* ]]
+host=${CARGO_TARGET_DIR:?}/debug/ros-host
+mkdir -p "$out"
+rustc -Vv > "$out/rustc-id"
+cp fixtures/foreign_values/{provider.rs,main.at,cancel.rs,cancel_a2r.rs} "$out/"
+cp "$host" "$out/"
+cd "$out"
+run() {
+  ./ros-host "$1" provider.rs "$(cat rustc-id)" "$out/libauto_ros_provider.so" "$2" "${@:3}"
+}
+run shim shim.rs
+rustc --edition=2021 --crate-type cdylib shim.rs -o libauto_ros_provider.so
+deps=$CARGO_TARGET_DIR/debug/deps
+rustc --edition=2021 -L "dependency=$deps" --extern "ace_av_core=$(ls "$deps"/libace_av_core-*.rlib)" cancel.rs -o cancel
+run a2r main.at generated
+rustc --edition=2021 generated/main.rs -L "native=$out" -l dylib=auto_ros_provider -C 'link-arg=-Wl,-rpath,$ORIGIN' -o values
+rustc --edition=2021 cancel_a2r.rs -o cancel_a2r
+sha256sum provider.rs main.at cancel.rs cancel_a2r.rs cancel_a2r ros-host rustc-id libauto_ros_provider.so cancel values > inputs.sha256

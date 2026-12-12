@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+"""Run prepared typed Topic cases. No compilation during checks."""
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+SDK = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SDK / "tests"))
+
+
+def foreign():
+    root = Path(os.environ["FOREIGN_PROBE"]).resolve(strict=True)
+    for src in (SDK / "fixtures/foreign_values").iterdir():
+        assert src.read_bytes() == (root / src.name).read_bytes(), src
+    for cmd in (["sha256sum", "--check", "--quiet", "inputs.sha256"],
+                ["./ros-host", "av", "provider.rs", (root / "rustc-id").read_text().strip(),
+                 root / "libauto_ros_provider.so", "main.at"], ["./values"], ["./cancel"], ["./cancel_a2r"]):
+        subprocess.run(cmd, cwd=root, check=True, timeout=3)
+    print("AV A2R UTF8 empty i64-min u64-max view=42 drops=1 cancelled-late-drops=1")
+
+
+def main():
+    started = time.monotonic()
+    cases = {"V-01": foreign}
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--case", choices=cases)
+    arg = parser.parse_args()
+    if not __debug__ or os.environ.get("ROS_LOCALHOST_ONLY") != "1":
+        sys.exit("requires assertions and isolated loopback")
+    if arg.case:
+        cases = {arg.case: cases[arg.case]}
+    print(f"select={len(cases)} discovery={time.monotonic()-started:.6f}", flush=True)
+    for label, test in cases.items():
+        before = time.monotonic()
+        try:
+            test()
+        finally:
+            elapsed = time.monotonic() - before
+            print(f"{label} including cleanup={elapsed:.6f}", flush=True)
+        assert elapsed <= 10, label
+    print(f"passed={len(cases)} total={time.monotonic()-started:.6f}")
+
+
+if __name__ == "__main__":
+    main()
