@@ -135,6 +135,12 @@ def describe(project):
             if symbol in declared:
                 raise ValueError(f"duplicate declaration {symbol}: {key}, {declared[symbol]}")
             declared[symbol] = key
+    for key, record in records.items():
+        for suffix in record["parts"]:
+            symbol = model.auto_name(key) + ("_" + suffix if suffix else "") + "_default"
+            if symbol in declared:
+                raise ValueError(f"duplicate declaration {symbol}: {key}, {declared[symbol]}")
+            declared[symbol] = key
     names = set(declared) | {"RosI16", "RosU16", "RosNumericView", "RosCloudView", "RosImageView"}
     for root in roots:
         key, alias = root["type"], root["as"]
@@ -175,7 +181,10 @@ def check_lock(project, lock, mode):
 
 
 def operations(lock, records):
-    rows, auto, arms, functions = [], [], [], []
+    rows, arms, functions = [], [], []
+    auto = [model.defaults(k, suffix, spec) for k, r in records.items()
+            for suffix, spec in r["parts"].items()
+            if all(f["shape"] == "value" for f in spec["fields"])]
     for root in lock["interfaces"]:
         key, alias = root["type"], root["as"]
         record = records[key]
@@ -185,8 +194,6 @@ def operations(lock, records):
                     f["representation"] == "view" for r in records.values()
                     for part in r["parts"].values() for f in part["fields"]):
                 raise ValueError(f"unsupported-operation: {key} {role}")
-            fields = record["parts"][""]["fields"]
-            scalar = all(f["type"] in model.SCALAR and f["shape"] == "value" for f in fields)
             ops = ["bind"]
             rows.append(dict(slot=slot, type=key, role=role, alias=alias, operations=ops,
                              identity=record["identity"], parts=record["parts"]))
@@ -203,22 +210,13 @@ fn {name}(node int, topic Str, flags int) {name}_Endpoint {{
 """)
             if role == "publisher":
                 arm = f"s.put(s.session.publisher::<{ty}>(name, q)?)"
-                if scalar:
-                    body, shim = topics.publisher(alias, slot, record)
-                    auto.append(body)
-                    functions.append(shim)
-                    ops.extend(["publish", "wait_match"])
-            elif scalar:
-                arm, body, shim = topics.subscription(alias, slot, record)
-                auto.append(body)
-                functions.append(shim)
-                ops.extend(["receive", "dropped"])
+                body, shim = topics.publisher(alias, slot, record, records)
+                ops.extend(["publish", "wait_match"])
             else:
-                arm = f"""{{
-                let (tx, rx) = async_std::channel::bounded(q.depth as usize);
-                s.session.subscribe::<{ty}>(name, q, move |m| {{ let _ = tx.try_send(m); }})?;
-                s.put(rx)
-            }}"""
+                arm, body, shim = topics.subscription(alias, slot, record, records)
+                ops.extend(["receive", "dropped"])
+            auto.append(body)
+            functions.append(shim)
             arms.append(f"            {slot} => {arm},")
     rust = """
 // auto-ffi fn ros_bind symbol=ros2.bind.v2 form=pure ret=i32

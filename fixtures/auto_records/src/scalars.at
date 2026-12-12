@@ -1,0 +1,32 @@
+task Listener {
+    on {
+        n int -> { reply(n + 1) }
+    }
+}
+fn main() int {
+    let node = ros_open("scalars", "/records")
+    let inputs = Envelope_subscription(node, "values", 1)
+    let echoes = Envelope_publisher(node, "echo", 1)
+    let motion = Twist_subscription(node, "motion", 1)
+    let vector = Twist_publisher(node, "vector", 1)
+    let signal = Empty_subscription(node, "signal", 1)
+    let ack = Empty_publisher(node, "ack", 1)
+    if Envelope_wait_match(echoes, 2000) < 1 { return 10 }
+    if Twist_wait_match(vector, 2000) < 1 { return 11 }
+    if Empty_wait_match(ack, 2000) < 1 { return 12 }
+    let initial = Ros_record_interfaces_msg_Envelope_default()
+    if ros_i16(initial.payload.signed_short) != ros_i16(Ros_record_interfaces_msg_Widths_CALIBRATION()) { return 13 }
+    if Envelope_publish(echoes, initial) != 0 { return 14 }
+    let input = Envelope_receive(inputs, 2000)
+    if input.status != 0 { return 15 }
+    if Envelope_publish(echoes, input.value) != 0 { return 16 }
+    let twist = Twist_receive(motion, 2000)
+    if twist.status != 0 { return 17 }
+    if Twist_publish(vector, twist.value) != 0 { return 18 }
+    let event = Empty_receive(signal, 2000)
+    if event.status != 0 { return 19 }
+    if Empty_publish(ack, event.value) != 0 { return 20 }
+    if ros_bytes(node) != 0 { return 21 }
+    let closed = ros_close(node, 1000).wait
+    return closed
+}

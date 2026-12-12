@@ -121,20 +121,40 @@ def auto_name(key):
     return "Ros_" + key.replace("/", "_")
 
 
+def literal(typ, value):
+    ty = AUTO[typ]
+    if ty in ("RosI16", "RosU16"):
+        high = "i8" if ty == "RosI16" else "u8"
+        return f"{ty}({value & 255}u8, {value >> 8}{high})"
+    text = json.dumps(value, ensure_ascii=False, allow_nan=False)
+    return text if ty in ("bool", "Str") else text + ty
+
+
+def default_value(f):
+    typ = f["type"]
+    if typ not in SCALAR:
+        return f"{auto_name(typ)}_default()"
+    value = f["default"]
+    if value is None:
+        value = {"bool": False, "string": "", "float32": 0.0, "float64": 0.0}.get(typ, 0)
+    return literal(typ, value)
+
+
+def defaults(key, suffix, spec):
+    name = auto_name(key) + ("_" + suffix if suffix else "")
+    args = ", ".join(default_value(f) for f in spec["fields"]) or "0u8"
+    return f"fn {name}_default() {name} {{ return {name}({args}) }}\n"
+
+
 def declarations(key, parts):
     lines = []
     for suffix, spec in parts.items():
         name = auto_name(key) + ("_" + suffix if suffix else "")
         for c in spec["constants"]:
-            literal = json.dumps(c["value"], ensure_ascii=False, allow_nan=False)
             ty = AUTO[c["type"]]
-            if ty in ("RosI16", "RosU16"):
-                high = "i8" if ty == "RosI16" else "u8"
-                literal = f"{ty}({c['value'] & 255}u8, {c['value'] >> 8}{high})"
-            elif ty not in ("bool", "Str"):
-                literal += ty
+            value = literal(c["type"], c["value"])
             # The ACE aggregate profile exposes constants via typed accessors.
-            lines.append(f"fn {name}_{c['name']}() {ty} {{ return {literal} }}")
+            lines.append(f"fn {name}_{c['name']}() {ty} {{ return {value} }}")
         lines.append("type " + name + " {")
         for f in spec["fields"]:
             ty = AUTO.get(f["type"], auto_name(f["type"]))

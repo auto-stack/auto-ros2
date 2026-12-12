@@ -50,11 +50,35 @@ def operand(f):
 PAIR = "node: i32, key: i32"
 
 
-def publisher(alias, slot, record):
+def leaves(records, spec, prefix=""):
+    """One stable order for both halves of a part, with qualified field paths."""
+    for f in spec["fields"]:
+        path = prefix + f["name"]
+        if f["shape"] != "value":
+            raise ValueError(f"unsupported-operation: collection {path}")
+        if f["type"] in schema.SCALAR:
+            yield dict(f, name=path)
+        else:
+            yield from leaves(records, records[f["type"]]["parts"][""], path + ".")
+
+
+def construct(records, name, spec, values):
+    args = []
+    for f in spec["fields"]:
+        if f["type"] in schema.SCALAR:
+            args.append(next(values))
+        else:
+            args.append(construct(records, schema.auto_name(f["type"]),
+                                  records[f["type"]]["parts"][""], values))
+    return f"{name}({', '.join(args) or '0u8'})"
+
+
+def publisher(alias, slot, record, records):
     key = record["key"]
     ty = native(record)
     message = schema.auto_name(key)
-    fields = record["parts"][""]["fields"]
+    spec = record["parts"][""]
+    fields = list(leaves(records, spec))
     op = f"ros_p{slot}"
     ep = alias + "_publisher_Endpoint"
     rust = ffi(op + "_start", PAIR, f"begin_write::<{ty}>(node, key)")
@@ -93,13 +117,6 @@ fn {alias}_publish(ep {ep}, msg {message}) int {{
     return auto, rust
 
 
-def zero(f):
-    ty = schema.SCALAR[f["type"]]
-    if ty in ("i16", "u16"):
-        return f'{schema.AUTO[f["type"]]}(0u8, 0{ty[0]}8)'
-    return {"Str": '""', "bool": "false", "f32": "0.0f32", "f64": "0.0f64"}.get(ty, "0" + ty)
-
-
 def getter(op, index, ty, f):
     name = f"{op}_get{index}"
     scalar = schema.SCALAR[f["type"]]
@@ -120,11 +137,12 @@ def getter(op, index, ty, f):
     return expr, ffi(name, PAIR, f"read::<{ty}, _>(node, key, |msg| {arg}).unwrap_or_default()", ret)
 
 
-def subscription(alias, slot, record):
+def subscription(alias, slot, record, records):
     key = record["key"]
     ty = native(record)
     message = schema.auto_name(key)
-    fields = record["parts"][""]["fields"]
+    spec = record["parts"][""]
+    fields = list(leaves(records, spec))
     op = f"ros_s{slot}"
     ep = alias + "_subscription_Endpoint"
     rust = ffi(op + "_wait", PAIR + ", ms: i32",
@@ -149,8 +167,8 @@ def subscription(alias, slot, record):
             Ok(size)
         }})"""
     result = alias + "_Received"
-    blank = ", ".join(map(zero, fields)) or "0u8"
-    args = ", ".join(values) or "0u8"
+    blank = message + "_default()"
+    args = construct(records, message, spec, iter(values))
     auto = f"""type {result} {{ status int; value {message} }}
 fn {alias}_dropped(ep {ep}) int {{
     return {op}_drops(ep.node, ep.key)
@@ -160,12 +178,12 @@ fn {alias}_receive(ep {ep}, ms int) {result} {{
     let key = view_at(ticket, 0) + view_at(ticket, 1) * 256 + view_at(ticket, 2) * 65536 + view_at(ticket, 3) * 16777216
     if view_at(ticket, 4) != 0 {{
         view_close(ticket)
-        return {result}(0 - key, {message}({blank}))
+        return {result}(0 - key, {blank})
     }}
-    let msg = {message}({args})
+    let msg = {args}
     let status = {op}_check(ep.node, key)
     view_close(ticket)
-    if status != 0 {{ return {result}(status, {message}({blank})) }}
+    if status != 0 {{ return {result}(status, {blank}) }}
     return {result}(0, msg)
 }}
 """

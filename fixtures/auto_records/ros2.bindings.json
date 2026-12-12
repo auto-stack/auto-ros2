@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "interfaces": [
+    {
+      "type": "geometry_msgs/msg/Twist",
+      "as": "Twist",
+      "roles": [
+        "publisher",
+        "subscription"
+      ]
+    },
+    {
+      "type": "record_interfaces/msg/Envelope",
+      "as": "Envelope",
+      "roles": [
+        "publisher",
+        "subscription"
+      ]
+    },
+    {
+      "type": "std_msgs/msg/Empty",
+      "as": "Empty",
+      "roles": [
+        "publisher",
+        "subscription"
+      ]
+    }
+  ]
+}
