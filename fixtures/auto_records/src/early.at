@@ -1,0 +1,11 @@
+task Listener {
+    on {
+        n int -> { reply(n + 1) }
+    }
+}
+fn main() int {
+    let node = ros_open("unfinished", "/records")
+    let out = Batch_publisher(node, "unfinished", 1)
+    if out.key < 1 { return 78 }
+    return 77
+}

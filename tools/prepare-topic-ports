@@ -12,8 +12,11 @@ args=()
 for dep in auto_ros2 ros_env async_std rclrs; do
   args+=(--extern "$dep=$(ls "$deps"/lib"$dep"-*.rlib)")
 done
+source tools/host-artifacts.sh
+cmp "$src/ros-host" "$CARGO_TARGET_DIR/debug/ros-host"
 for dep in ace_av_core ace_foreign_contract; do
-  args+=(--extern "$dep=$(ls "$CARGO_TARGET_DIR"/debug/deps/lib"$dep"-*.rlib)")
+  path=$(host_rlib "$dep")
+  args+=(--extern "$dep=$path")
 done
 IFS=: read -ra paths <<< "$LD_LIBRARY_PATH"
 for path in "${paths[@]}"; do args+=(-L "native=$path"); done

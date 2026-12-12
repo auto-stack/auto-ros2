@@ -18,7 +18,7 @@ fn caps_for_foreign_view() -> Vec<String> {
     ]
 }
 
-fn run_av_program(session: &mut F0Session, source: &str) -> (ExecOutcome, String) {
+fn run_av_program(session: &mut F0Session, source: &str, project: bool) -> (ExecOutcome, String) {
     session.session.table().reset_run_bytes();
     let caps = caps_for_foreign_view();
     let compiled = ace_core::source::adapter::compile_scheduler_source_with_foreign(
@@ -58,11 +58,15 @@ fn run_av_program(session: &mut F0Session, source: &str) -> (ExecOutcome, String
     // AV defaults are the small probe limits. The SDK also processes full
     // 65,536-item messages. Keep execution bounded in the SDK host, as in
     // the A2R entry, without changing ACE defaults or transfer limits.
-    let limits = ExecLimits {
-        max_steps: 16_777_216,
-        max_slot_bytes: 64 << 20,
-        wall: std::time::Duration::from_secs(8),
-        ..ExecLimits::default()
+    let limits = if project {
+        ExecLimits {
+            max_steps: 16_777_216,
+            max_slot_bytes: 64 << 20,
+            wall: std::time::Duration::from_secs(8),
+            ..ExecLimits::default()
+        }
+    } else {
+        ExecLimits::default()
     };
     let (outcome, _) = execute_console_foreign(
         &loaded,
@@ -172,7 +176,14 @@ match result {Ok(0)=>{},Ok(v)=>std::process::exit(meter::exit_status(v)),Err(t)=
         "av" => {
             let source = fs::read_to_string(&args[5]).map_err(|e| e.to_string())?;
             let mut session = open_session_from_build(&build, 1)?;
-            let (out, stdout) = run_av_program(&mut session, &source);
+            let (out, stdout) = run_av_program(
+                &mut session,
+                &source,
+                provider
+                    .lines()
+                    .next()
+                    .is_some_and(|line| line.ends_with("profile=ros2-humble.v2")),
+            );
             print!("{stdout}");
             if let ExecOutcome::Success {
                 value: Value::I32(v),

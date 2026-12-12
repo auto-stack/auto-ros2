@@ -67,6 +67,7 @@ def scalars():
         assert math.copysign(1.0, w.single) == -1
     print("AV A2R Envelope=2 Twist=1 Empty=1 signed/unsigned 8..64 f32=-0 f64=NaN +/-Inf")
 
+
 def controls(label, required):
     root = Path(os.environ["RECORD_CONTROLS"])
     contract = Path(os.environ["RECORD_INSTALL"]) / "share/auto_records/auto/endpoints.json"
@@ -101,3 +102,32 @@ def collections():
                              "non-contiguous block", "decreasing or overflowing offset",
                              "exceeds 64 MiB"])
     print("AV A2R fixed 1/2/3 bounded 3/4 nested rows=3 labels=3 total=65536/65537 sent=2")
+
+
+def residency():
+    from auto_ros2 import endpoints, schema
+    key = "record_interfaces/msg/Blob"
+    records = schema.resolve([key])
+    for role in ("publisher", "subscription"):
+        root = {"type": key, "as": "Blob", "roles": [role]}
+        try:
+            endpoints.operations({"interfaces": [root]}, records)
+        except ValueError as error:
+            assert "record_interfaces/msg/Blob.msg.values view" in str(error)
+        else:
+            raise AssertionError("numeric view became an ordinary sequence")
+    runtime = Path(os.environ["RECORD_INSTALL"]) / "share/auto_records/auto"
+    for name in ("provider.rs", "endpoints.rs", "endpoints.at"):
+        source = (runtime / name).read_text().lower()
+        for forbidden in ("deserialize_message", "serialize_message", "cdr::", "serde_json"):
+            assert forbidden not in source
+    controls("residency", [])
+    prefix = Path(os.environ["RECORD_INSTALL"])
+    assert (runtime / "early.at").read_bytes().endswith(
+        (Path(__file__).resolve().parents[1] / "fixtures/auto_records/src/early.at").read_bytes())
+    for backend in BACKENDS:
+        # Exercise independent process teardown without an explicit close.
+        result = subprocess.run([prefix / "lib/auto_records" / ("early_" + backend)],
+                                cwd=prefix, capture_output=True, text=True, timeout=5)
+        assert result.returncode == 77, (backend, result.returncode, result.stderr)
+    print("two drafts 64 MiB next=-34 partial reads released live=0 view declined")

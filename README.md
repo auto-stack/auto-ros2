@@ -244,8 +244,7 @@ is 65,536 UTF-8 bytes, further capped by IDL bounds. No embedded NUL.
 Native allocations before delivery and independent Auto values have their
 own lifetimes. ACE Foreign call/run budgets still apply.
 
-This step provides operations for ordinary scalar and text messages.
-Nested messages and collections retain factory-only support. Inspect
+Ordinary scalar, text, nested and collection fields use the same Topic API. Inspect
 `operations` in endpoints.json. Services, actions and views require later
 generator stages. Existing `auto_lab` programs retain the v1 API.
 
@@ -297,3 +296,40 @@ To check mixed fields separately, use another copy of auto_minimal with
 rcl_interfaces as an extra dependency. Replace the selection with
 `fixtures/typed_topics/scalars.json` before init and use `scalars.at` as
 the only program. Run both installed scalar executables.
+
+### Nested records and sequences
+
+Use the generated `Ros_pkg_msg_Name_default()` for declared defaults.
+A fixed array must have exactly the declared length. Parent elements and
+their nested sequence items share the 65,536 item budget. Each string must
+fit both its declaration and 65,536 UTF-8 bytes. Generated operations use
+typed columns, with blocks of up to 8192 items and checked offsets.
+Keep the session's 64 MiB staging budget and ACE's independent Foreign
+limits in mind (64 KiB per call and 1 MiB per run). The project AV host
+has 16,777,216 steps, 64 MiB of live slot data and an eight second wall
+limit. Explicit CDR exchange has its own entry point above.
+
+To reproduce with a fresh A, use the same base Humble and Cargo environment
+as for typed Topics. Build the two packages sequentially and keep the
+interface overlay loaded when exercising the installed executables.
+
+```bash
+export ROS_DOMAIN_ID=91 ROS_LOCALHOST_ONLY=1
+export AUTO_ROS_SDK="$PWD/tools" TMPDIR="$A/tmp" CARGO_TARGET_DIR="$A/target"
+export BLOCK_PROBE="$A/blocks" RECORD_CONTROLS="$A/record-controls"
+export RECORD_INSTALL="$A/records-install/auto_records"
+mkdir -p "$TMPDIR"
+colcon --log-base "$A/idl-log" build --paths fixtures/record_interfaces \
+  --build-base "$A/idl-build" --install-base "$A/idl-install" --cmake-args -DCMAKE_BUILD_TYPE=Debug
+source "$A/idl-install/setup.bash"
+cp -r fixtures/auto_records "$A/records"
+python3 -m auto_ros2.endpoints init "$A/records"
+colcon --log-base "$A/records-log" build --paths "$A/records" \
+  --build-base "$A/records-build" --install-base "$A/records-install" --cmake-args -DCMAKE_BUILD_TYPE=Debug
+bash tools/prepare-foreign-blocks
+bash tools/prepare-record-ports
+python3 tools/check-record-conversion
+```
+
+The four cases also run separately with `--case V-01` through `--case V-04`.
+The early exit control intentionally returns 77 before explicit node close.

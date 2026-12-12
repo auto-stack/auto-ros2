@@ -163,11 +163,41 @@ fn event(
     0
 }
 
+// A program may exit with an error before it reaches ros_close. Stop the
+// executor before ROS library static destructors run. This last process
+// cleanup never turns an incomplete close into a successful user operation.
+#[cfg(not(feature = "legacy"))]
+fn register_shutdown() -> Result<()> {
+    static INSTALLED: OnceLock<bool> = OnceLock::new();
+    extern "C" {
+        fn atexit(callback: extern "C" fn()) -> i32;
+    }
+    extern "C" fn shutdown() {
+        let _ = std::panic::catch_unwind(|| {
+            let remaining = std::mem::take(&mut *nodes().lock().unwrap());
+            for (_, state) in remaining {
+                let mut s = state.lock().unwrap();
+                s.items.clear();
+                let _ = s.session.close(Duration::from_secs(1));
+            }
+        });
+    }
+    // SAFETY: Linux process callback with C ABI. The project provider is
+    // linked with -z,nodelete and stays mapped throughout process teardown.
+    if *INSTALLED.get_or_init(|| unsafe { atexit(shutdown) == 0 }) {
+        Ok(())
+    } else {
+        Err(Failure::ResourceLimit)
+    }
+}
+
 // auto-ffi fn ros_open symbol=ros2.open.v1 form=pure ret=i32
 pub fn ros_open(name: &str, namespace: &str) -> i32 {
     code((|| {
         let args = std::env::args().skip_while(|a| a != "--ros-args").collect();
         let session = Session::open(name, namespace, args)?;
+        #[cfg(not(feature = "legacy"))]
+        register_shutdown()?;
         let mut map = nodes().lock().unwrap();
         if map.len() >= 16 {
             return Err(Failure::ResourceLimit);

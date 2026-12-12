@@ -7,6 +7,8 @@ host=${CARGO_TARGET_DIR:?}/debug/ros-host
 mkdir -p "$out"
 rustc -Vv > "$out/rustc-id"
 cp fixtures/foreign_values/{provider.rs,main.at,cancel.rs,cancel_a2r.rs} "$out/"
+source tools/host-artifacts.sh
+av=$(host_rlib ace_av_core)
 cp "$host" "$out/"
 cd "$out"
 run() {
@@ -15,7 +17,7 @@ run() {
 run shim shim.rs
 rustc --edition=2021 --crate-type cdylib shim.rs -o libauto_ros_provider.so
 deps=$CARGO_TARGET_DIR/debug/deps
-rustc --edition=2021 -L "dependency=$deps" --extern "ace_av_core=$(ls "$deps"/libace_av_core-*.rlib)" cancel.rs -o cancel
+rustc --edition=2021 -L "dependency=$deps" --extern "ace_av_core=$av" cancel.rs -o cancel
 run a2r main.at generated
 rustc --edition=2021 generated/main.rs -L "native=$out" -l dylib=auto_ros_provider -C 'link-arg=-Wl,-rpath,$ORIGIN' -o values
 rustc --edition=2021 cancel_a2r.rs -o cancel_a2r

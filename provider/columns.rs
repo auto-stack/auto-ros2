@@ -56,9 +56,9 @@ mod columns {
         Ok(())
     }
 
-    pub(super) fn offsets<'a>(
+    pub(super) fn offsets(
         path: &str,
-        data: &'a [i32],
+        data: &[i32],
         parents: usize,
         exact: bool,
         max: usize,
@@ -123,7 +123,10 @@ mod columns {
             block: &[V],
         ) -> Result<()> {
             let n = usize::try_from(total).map_err(|_| invalid(path, "negative count"))?;
-            if self.next != id || n > ITEMS + 1 || block.len() > 8192 {
+            // A scalar column of text contains code points, so its total
+            // can exceed the number of collection items. The field-specific
+            // offset checks enforce the item cap before native allocation.
+            if self.next != id || block.len() > 8192 {
                 return Err(invalid(path, "column order or size limit"));
             }
             if self.values.len() == id {

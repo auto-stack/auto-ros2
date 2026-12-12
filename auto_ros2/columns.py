@@ -37,6 +37,7 @@ def limits(f):
 
 class Collection:
     def __init__(self, records, key, f, index):
+        self.preflight = []
         self.text = set()
         self.small = set()
         self.records, self.index = records, index
@@ -56,7 +57,15 @@ class Collection:
             self.initial.append(f"    {var}.push(0)")
         return var, n
 
-    def visit(self, f, path, src, dest, it, parents, parent):
+    def owns_text(self, typ):
+        if typ in schema.SCALAR:
+            return typ == "string"
+        return any(f["shape"] == "value" and self.owns_text(f["type"])
+                   for f in self.records[typ]["parts"][""]["fields"])
+
+    def visit(self, f, path, src, dest, it, parents, parent, check=None):
+        if check is None:
+            check = src
         typ = f["type"]
         if f["shape"] != "value":
             exact, limit = limits(f)
@@ -68,22 +77,35 @@ class Collection:
                 f'let {name} = cols.get::<i32>("{path}", {n}, None)?;',
                 f'let {size} = columns::offsets("{path}", {name}, {parents}, {exact}, {limit}, Some(used))?;',
                 f'let mut {name} = columns::lengths({name});']
+            # Check cumulative sizes before temporarily extracting any owned
+            # values. List handles may be shared with the caller in AV.
+            self.preflight += [
+                f"    let pre{size} = {check}.len()",
+                f"    if pre{size} > 65536 - used {{ return {name}_limit(ep.node, pre{size}, used) }}",
+                f"    used = used + pre{size}"]
+            split = len(self.preflight)
             # Bind once: repeating a path through a parent list in each
             # element expression retains deep aggregate temporaries in AV.
             self.pack.append(f"    var local{name} = {src}")
             src = "local" + name
             self.pack += [
                 f"    let {size} = {src}.len()",
-                f"    if {size} > 65536 - used {{ return {name}_limit(ep.node, {size}, used) }}",
-                f"    used = used + {size}",
                 f"    {name}.push({name}.get({name}.len() - 1) + {size})",
                 f"    var {i} = 0", f"    for ({i} < {size}) {{"]
             item = f"{src}.get({i})"
-            if typ == "string":
-                # List<Str>.get is a view. Extract owned values from a local copy.
-                self.pack.append(f"        let v{name} = local{name}.remove(0)")
-                item = "v" + name
             atype = schema.AUTO.get(typ, schema.auto_name(typ))
+            owned = self.owns_text(typ)
+            if owned:
+                # A whole owned element cannot escape a List.get view.
+                # Pop from the end and restore in order, in linear time.
+                self.pack[-2:-2] = [
+                    f"    var tmp{name} = List<{atype}>.new()",
+                    f"    for (local{name}.len() > 0) {{",
+                    f"        let tail{name} = local{name}.remove(local{name}.len() - 1)",
+                    f"        tmp{name}.push(tail{name}.move)",
+                    "    }"]
+                self.pack.append(f"        let v{name} = tmp{name}.remove(tmp{name}.len() - 1)")
+                item = "v" + name
             self.unpack += [f"    var {result} = List<{atype}>.new()",
                             f"    var {i} = {name}.get({parent})",
                             f"    for ({i} < {name}.get({parent} + 1)) {{"]
@@ -101,7 +123,13 @@ class Collection:
             self.fill.append(loop)
             m = len(self.measure)
             expr = self.visit(dict(f, shape="value"), path + "[]", item, f"{dest}[{pos}]",
-                              it + ".flat_map(|v| v.iter())", size, i)
+                              it + ".flat_map(|v| v.iter())", size, i, f"{check}.get(pre{i})")
+            if len(self.preflight) != split:
+                self.preflight[split:split] = [
+                    f"    var pre{i} = 0", f"    for (pre{i} < pre{size}) {{"]
+                self.preflight += [f"        pre{i} = pre{i} + 1", "    }"]
+            if owned:
+                self.pack.append(f"        local{name}.push(v{name}.move)")
             small = limit <= 8 and parents == "1"
             if small and typ in schema.SCALAR and typ != "string":
                 self.small.add(self.columns[first][0])
@@ -131,7 +159,7 @@ class Collection:
             for child in self.records[typ]["parts"][""]["fields"]:
                 suffix = "." + child["name"]
                 args.append(self.visit(child, path + suffix, src + suffix, dest + suffix,
-                                       it + f".map(|v| &v{suffix})", parents, parent))
+                                       it + f".map(|v| &v{suffix})", parents, parent, check + suffix))
             return f"{schema.auto_name(typ)}({', '.join(args) or '0u8'})"
 
         scalar = schema.SCALAR[typ]
@@ -190,10 +218,10 @@ class Collection:
         setter = f"{op}_field{self.index}"
         rust, body = "", ""
         for var, _, _, path, _ in self.columns:
-            if f"{var}_limit(" in join(self.pack):
+            if f"{var}_limit(" in join(self.preflight):
                 rust += ffi(op + "_" + var + "_limit", "node: i32, n: i32, used: i32",
                             f'let _ = node; eprintln!("{path}: cumulative {{used}} + {{n}} > 65536"); -34')
-        before = join(self.initial + self.pack).replace("return c", f"return {op}_c")
+        before = join(self.preflight).replace("return c", f"return {op}_c") + join(self.initial + self.pack)
         for n, (var, lane, auto, path, _) in enumerate(self.columns):
             name = f"{setter}_block{n}"
             rust += ffi(name, pair + f", start: i32, total: i32, data: &[{lane}]",
