@@ -1,0 +1,36 @@
+task Listener {
+    on {
+        n int -> { reply(n + 1) }
+    }
+}
+fn invalid(ep Batch_publisher_Endpoint, fixed int, count int) int {
+    var pair = List<RosU16>.new()
+    var limited = List<int>.new()
+    var labels = List<Str>.new()
+    var rows = List<Ros_record_interfaces_msg_Row>.new()
+    for (pair.len() < fixed) {
+        pair.push(RosU16(0u8, 0u8))
+    }
+    for (limited.len() < count) { limited.push(0) }
+    return Batch_publish(ep, Ros_record_interfaces_msg_Batch(pair, limited, labels, rows))
+}
+fn main() int {
+    let node = ros_open("collections", "/records")
+    let sub = Batch_subscription(node, "batch", 1)
+    let out = Batch_publisher(node, "checked", 1)
+    if Batch_wait_match(out, 2000) < 1 { return 10 }
+    if invalid(out, 1, 0) != -74 { return 11 }
+    if invalid(out, 3, 0) != -74 { return 12 }
+    if invalid(out, 2, 4) != -34 { return 13 }
+    let item = Batch_receive(sub, 2000)
+    if item.status != 0 { return 14 }
+    if Batch_publish(out, item.value) != 0 { return 15 }
+    let over = Batch_receive(sub, 2000)
+    if over.status != -34 { return 16 }
+    let empty = Batch_receive(sub, 2000)
+    if empty.status != 0 { return 17 }
+    if Batch_publish(out, empty.value) != 0 { return 18 }
+    if ros_bytes(node) != 0 { return 19 }
+    let closed = ros_close(node, 1000).wait
+    return closed
+}

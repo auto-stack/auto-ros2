@@ -7,6 +7,8 @@ mod typed {
     struct Write<T> {
         endpoint: i32,
         next: usize,
+        columns: columns::Columns,
+        used: usize,
         message: T,
         hold: Hold,
     }
@@ -21,6 +23,8 @@ mod typed {
             s.put(Write {
                 endpoint,
                 next: 0,
+                columns: Default::default(),
+                used: 0,
                 message: T::default(),
                 hold,
             })
@@ -42,6 +46,49 @@ mod typed {
                 .ok_or(Failure::WrongSession)?;
             assign(&mut write.message, &mut write.hold)?;
             write.next += 1;
+            Ok(0)
+        }))
+    }
+
+    pub(super) fn block<T: Send + 'static, V: Copy + Send + 'static>(
+        node: i32,
+        key: i32,
+        index: usize,
+        column: usize,
+        path: &str,
+        start: i32,
+        total: i32,
+        data: &[V],
+    ) -> i32 {
+        code(with(node, |s| {
+            let w = s
+                .items
+                .get_mut(&key)
+                .and_then(|v| v.downcast_mut::<Write<T>>())
+                .filter(|w| w.next == index)
+                .ok_or(Failure::WrongSession)?;
+            w.columns
+                .append(&mut w.hold, path, column, start, total, data)?;
+            Ok(0)
+        }))
+    }
+
+    pub(super) fn finish_columns<T: Send + 'static>(
+        node: i32,
+        key: i32,
+        index: usize,
+        fill: impl FnOnce(&mut T, &columns::Columns, &mut Hold, &mut usize) -> Result<()>,
+    ) -> i32 {
+        code(with(node, |s| {
+            let w = s
+                .items
+                .get_mut(&key)
+                .and_then(|v| v.downcast_mut::<Write<T>>())
+                .filter(|w| w.next == index)
+                .ok_or(Failure::WrongSession)?;
+            fill(&mut w.message, &w.columns, &mut w.hold, &mut w.used)?;
+            w.columns = Default::default();
+            w.next += 1;
             Ok(0)
         }))
     }

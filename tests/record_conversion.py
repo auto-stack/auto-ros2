@@ -1,9 +1,13 @@
 """Check field values against native ROSIDL objects, independently of SDK codecs."""
+import array
+import hashlib
 import math
+from pathlib import Path
+import subprocess
 import os
 
 from geometry_msgs.msg import Twist, Vector3
-from record_interfaces.msg import Envelope, Widths
+from record_interfaces.msg import Batch, Envelope, Row, Widths
 from std_msgs.msg import Empty
 
 from project_peer import BACKENDS, peer
@@ -22,10 +26,15 @@ def exchange(app, channels):
                 received = outputs[b, dst] = []
                 node.create_subscription(typ, f"/records/{dst}_{b}", received.append, 10)
             launch(b, *names)
-        spin(lambda: all(p.get_subscription_count() == 1 for p, _ in pubs))
-        for p, messages in pubs:
-            for m in messages:
-                p.publish(m)
+        def dispatch():
+            for p, messages in pubs.copy():
+                if p.get_subscription_count() == 1:
+                    pubs.remove((p, messages))
+                    for m in messages:
+                        p.publish(m)
+            return not pubs
+
+        spin(dispatch)
         spin(lambda: all(len(outputs[b, dst]) >= count for _, dst, _, count in channels
                          for b in BACKENDS))
     for b in BACKENDS:
@@ -57,3 +66,38 @@ def scalars():
                 assert getattr(w, name) == getattr(v, name), (b, name)
         assert math.copysign(1.0, w.single) == -1
     print("AV A2R Envelope=2 Twist=1 Empty=1 signed/unsigned 8..64 f32=-0 f64=NaN +/-Inf")
+
+def controls(label, required):
+    root = Path(os.environ["RECORD_CONTROLS"])
+    contract = Path(os.environ["RECORD_INSTALL"]) / "share/auto_records/auto/endpoints.json"
+    assert (root / "ports.id").read_text().strip() == hashlib.sha256(contract.read_bytes()).hexdigest()
+    assert (root / "record_ports.rs").read_bytes() == Path(__file__).with_name("record_ports.rs").read_bytes()
+    child = subprocess.run([root / "test-ports", "--exact", f"record_ports::{label}",
+                            "--test-threads=1", "--nocapture"], cwd=root, timeout=5,
+                           capture_output=True, text=True)
+    if child.returncode:
+        print(child.stdout, child.stderr)
+        child.check_returncode()
+    assert "1 passed; 0 failed; 0 ignored" in child.stdout
+    for diagnostic in required:
+        assert diagnostic in child.stderr, child.stderr
+    print(child.stdout.strip())
+
+
+def collections():
+    def sample(total):
+        # Two fixed, three bounded, three labels, three rows and their cells.
+        values = array.array("i", range(total - 13))
+        return Batch(pair=[65535, 256], limited=[42, -3, -2147483648],
+                     labels=["", "水温", "0123456789abcdef"],
+                     rows=[Row(cells=[3, -7]), Row(), Row(cells=values)])
+
+    edge, over, empty = sample(65536), sample(65537), Batch()
+    out = exchange("collections", [("batch", "checked", [edge, over, empty], 2)])
+    for b in BACKENDS:
+        assert out[b, "checked"] == [edge, empty], b
+    controls("bad_offsets", ["record_interfaces/msg/Batch.pair: offset count or origin",
+                             "terminal offset does not match column length",
+                             "non-contiguous block", "decreasing or overflowing offset",
+                             "exceeds 64 MiB"])
+    print("AV A2R fixed 1/2/3 bounded 3/4 nested rows=3 labels=3 total=65536/65537 sent=2")

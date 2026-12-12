@@ -24,6 +24,14 @@
         "publisher",
         "subscription"
       ]
+    },
+    {
+      "type": "record_interfaces/msg/Batch",
+      "roles": [
+        "publisher",
+        "subscription"
+      ],
+      "as": "Batch"
     }
   ]
 }

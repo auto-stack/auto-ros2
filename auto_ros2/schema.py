@@ -142,8 +142,24 @@ def default_value(f):
 
 def defaults(key, suffix, spec):
     name = auto_name(key) + ("_" + suffix if suffix else "")
-    args = ", ".join(default_value(f) for f in spec["fields"]) or "0u8"
-    return f"fn {name}_default() {name} {{ return {name}({args}) }}\n"
+    args, lines = [], [f"fn {name}_default() {name} {{"]
+    for i, f in enumerate(spec["fields"]):
+        if f["shape"] == "value":
+            args.append(default_value(f))
+            continue
+        ty = AUTO.get(f["type"], auto_name(f["type"]))
+        lines.append(f"    var a{i} = List<{ty}>.new()")
+        if f["default"] is not None:
+            for value in f["default"]:
+                lines.append(f"    a{i}.push({literal(f['type'], value)})")
+        elif f["shape"] == "fixed":
+            if f["size"] > 65536:
+                raise ValueError(f"{key}.{f['name']}: fixed size exceeds 65536")
+            lines.extend([f"    var i{i} = 0", f"    for (i{i} < {f['size']}) {{",
+                          f"        a{i}.push({default_value(f)})", f"        i{i} = i{i} + 1", "    }"])
+        args.append(f"a{i}")
+    lines.extend([f"    return {name}({', '.join(args) or '0u8'})", "}", ""])
+    return "\n".join(lines)
 
 
 def declarations(key, parts):

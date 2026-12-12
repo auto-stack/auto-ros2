@@ -182,17 +182,19 @@ def check_lock(project, lock, mode):
 
 def operations(lock, records):
     rows, arms, functions = [], [], []
+    for k, r in records.items():
+        for suffix, spec in r["parts"].items():
+            for f in spec["fields"]:
+                if f["representation"] == "view":
+                    raise ValueError(f"unsupported-operation: {k}.{suffix or 'msg'}.{f['name']} view")
     auto = [model.defaults(k, suffix, spec) for k, r in records.items()
-            for suffix, spec in r["parts"].items()
-            if all(f["shape"] == "value" for f in spec["fields"])]
+            for suffix, spec in r["parts"].items()]
     for root in lock["interfaces"]:
         key, alias = root["type"], root["as"]
         record = records[key]
         for role in root["roles"]:
             slot = len(rows)
-            if key.split("/")[1] != "msg" or any(
-                    f["representation"] == "view" for r in records.values()
-                    for part in r["parts"].values() for f in part["fields"]):
+            if key.split("/")[1] != "msg":
                 raise ValueError(f"unsupported-operation: {key} {role}")
             ops = ["bind"]
             rows.append(dict(slot=slot, type=key, role=role, alias=alias, operations=ops,

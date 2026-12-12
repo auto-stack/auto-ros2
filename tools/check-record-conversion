@@ -24,8 +24,8 @@ def foreign():
 
 def main():
     started = time.monotonic()
-    from record_conversion import scalars
-    cases = {"V-01": foreign, "V-02": scalars}
+    from record_conversion import collections, scalars
+    cases = {"V-01": foreign, "V-02": scalars, "V-03": collections}
     parser = argparse.ArgumentParser()
     parser.add_argument("--case", choices=cases)
     arg = parser.parse_args()

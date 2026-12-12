@@ -1,5 +1,6 @@
 """Emit source and checked shim input from the very same typed field list."""
 from . import schema
+from .columns import Collection, join
 
 
 def ffi(name, args, body, ret="i32"):
@@ -54,9 +55,7 @@ def leaves(records, spec, prefix=""):
     """One stable order for both halves of a part, with qualified field paths."""
     for f in spec["fields"]:
         path = prefix + f["name"]
-        if f["shape"] != "value":
-            raise ValueError(f"unsupported-operation: collection {path}")
-        if f["type"] in schema.SCALAR:
+        if f["shape"] != "value" or f["type"] in schema.SCALAR:
             yield dict(f, name=path)
         else:
             yield from leaves(records, records[f["type"]]["parts"][""], path + ".")
@@ -65,7 +64,7 @@ def leaves(records, spec, prefix=""):
 def construct(records, name, spec, values):
     args = []
     for f in spec["fields"]:
-        if f["type"] in schema.SCALAR:
+        if f["shape"] != "value" or f["type"] in schema.SCALAR:
             args.append(next(values))
         else:
             args.append(construct(records, schema.auto_name(f["type"]),
@@ -94,16 +93,26 @@ def publisher(alias, slot, record, records):
 fn {alias}_publish(ep {ep}, msg {message}) int {{
 """
     steps = []
+    if any(f["shape"] != "value" for f in fields):
+        auto += "    var used = 0\n"
     for index, f in enumerate(fields):
         path = key + "." + f["name"]
-        if f["type"] == "string":
-            auto += f'    if msg.{f["name"]}.len_bytes() > {limit(f)} {{ return -34 }}\n'
         setter = f"{op}_field{index}"
-        hold = "hold" if f["type"] == "string" else "_hold"
-        rust += ffi(setter, PAIR + ", value: " + lane(f),
-                    f"field::<{ty}>(node, key, {index}, |msg, {hold}| "
-                    f"{{ {assign(f, path)} Ok(()) }})")
-        steps.append(f"""    let status{index} = {setter}(ep.node, draft, {operand(f)})
+        if f["shape"] != "value":
+            col = Collection(records, key, f, index)
+            pre, writes, call, shim = col.writer(op, ty, ffi, PAIR)
+            auto += pre
+            steps.append(writes)
+            rust += shim
+        else:
+            if f["type"] == "string":
+                auto += f'    if msg.{f["name"]}.len_bytes() > {limit(f)} {{ return -34 }}\n'
+            hold = "hold" if f["type"] == "string" else "_hold"
+            rust += ffi(setter, PAIR + ", value: " + lane(f),
+                        f"field::<{ty}>(node, key, {index}, |msg, {hold}| "
+                        f"{{ {assign(f, path)} Ok(()) }})")
+            call = f"{setter}(ep.node, draft, {operand(f)})"
+        steps.append(f"""    let status{index} = {call}
     if status{index} != 0 {{
         let released{index} = ros_release(ep.node, draft)
         return status{index}
@@ -150,8 +159,20 @@ def subscription(alias, slot, record, records):
                None)
     rust += ffi(op + "_drops", PAIR, f"refused::<{ty}>(node, key)")
     rust += ffi(op + "_check", PAIR, f"code(read::<{ty}, _>(node, key, |_| 0))")
-    measure, values = [], []
+    result = alias + "_Received"
+    blank = message + "_default()"
+    measure, values, reads = [], [], ""
+    if any(f["shape"] != "value" for f in fields):
+        measure.append("let mut used = 0;")
     for i, f in enumerate(fields):
+        if f["shape"] != "value":
+            col = Collection(records, key, f, i)
+            code, shim = col.reader(op, ty, ffi, PAIR, result, blank)
+            reads += code
+            rust += shim
+            values.append(col.result)
+            measure.append(join(col.measure))
+            continue
         expr, shim = getter(op, i, ty, f)
         values.append(expr)
         rust += shim
@@ -159,15 +180,14 @@ def subscription(alias, slot, record, records):
             name = f["name"]
             measure.append(f"""let text = raw_text(&msg.{name});
             text_check(text, {limit(f)}, "{key}.{name}")?;
-            let size = size.checked_add(text.len() + 1).ok_or(Failure::ResourceLimit)?;""")
+            size = size.checked_add(text.len() + 1).ok_or(Failure::ResourceLimit)?;""")
     var = "msg" if measure else "_msg"
     arm = f"""subscribe::<{ty}>(s, name, q, |{var}| {{
-            let size = std::mem::size_of::<{ty}>();
+            #[allow(unused_mut)]
+            let mut size = std::mem::size_of::<{ty}>();
             {" ".join(measure)}
             Ok(size)
         }})"""
-    result = alias + "_Received"
-    blank = message + "_default()"
     args = construct(records, message, spec, iter(values))
     auto = f"""type {result} {{ status int; value {message} }}
 fn {alias}_dropped(ep {ep}) int {{
@@ -180,7 +200,7 @@ fn {alias}_receive(ep {ep}, ms int) {result} {{
         view_close(ticket)
         return {result}(0 - key, {blank})
     }}
-    let msg = {args}
+{reads}    let msg = {args}
     let status = {op}_check(ep.node, key)
     view_close(ticket)
     if status != 0 {{ return {result}(status, {blank}) }}

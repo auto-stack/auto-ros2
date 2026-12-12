@@ -23,7 +23,7 @@ PY
   profile=()
   export CARGO_TARGET_DIR="$CARGO_TARGET_DIR/projects/$(basename "$bindings")"
   mkdir -p "$CARGO_TARGET_DIR/debug"
-  cat "$sdk/provider/project.rs" "$sdk/provider/common.rs" "$sdk/provider/typed.rs" "$bindings/endpoints.rs" >"$out/provider.rs"
+  cat "$sdk/provider/project.rs" "$sdk/provider/common.rs" "$sdk/provider/columns.rs" "$sdk/provider/typed.rs" "$bindings/endpoints.rs" >"$out/provider.rs"
 else
   cargo build --locked --offline --manifest-path "$sdk/tools/host/Cargo.toml"
   cat "$sdk/provider/runtime.rs" "$sdk/provider/common.rs" >"$out/provider.rs"

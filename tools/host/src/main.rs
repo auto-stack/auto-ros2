@@ -55,9 +55,18 @@ fn run_av_program(session: &mut F0Session, source: &str) -> (ExecOutcome, String
     let mut console = ace_av::console_host::ConsoleCapture::default();
     let cancel = Arc::new(CancelFlag::new(false));
     meter::begin();
+    // AV defaults are the small probe limits. The SDK also processes full
+    // 65,536-item messages. Keep execution bounded in the SDK host, as in
+    // the A2R entry, without changing ACE defaults or transfer limits.
+    let limits = ExecLimits {
+        max_steps: 16_777_216,
+        max_slot_bytes: 64 << 20,
+        wall: std::time::Duration::from_secs(8),
+        ..ExecLimits::default()
+    };
     let (outcome, _) = execute_console_foreign(
         &loaded,
-        &ExecLimits::default(),
+        &limits,
         &cancel,
         &grants,
         &mut console,
