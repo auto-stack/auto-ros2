@@ -23,6 +23,8 @@ PARSERS = {"msg": parser.parse_message_string, "srv": parser.parse_service_strin
 SCALAR = {"bool": "bool", "byte": "u8", "char": "u8", "string": "Str",
           "float32": "f32", "float64": "f64",
           **{s + str(n): s[0] + str(n) for s in ("int", "uint") for n in (8, 16, 32, 64)}}
+# ACE currently lacks 16-bit scalar types. Keep both bytes and signedness.
+AUTO = {**SCALAR, "int16": "RosI16", "uint16": "RosU16"}
 PAYLOAD = {"sensor_msgs/msg/Image": "Image", "sensor_msgs/msg/PointCloud2": "Cloud"}
 
 
@@ -104,13 +106,17 @@ def declarations(key, parts):
         name = auto_name(key) + ("_" + suffix if suffix else "")
         for c in spec["constants"]:
             literal = json.dumps(c["value"], ensure_ascii=False, allow_nan=False)
-            ty = SCALAR[c["type"]]
-            if ty not in ("bool", "Str"):
+            ty = AUTO[c["type"]]
+            if ty in ("RosI16", "RosU16"):
+                high = "i8" if ty == "RosI16" else "u8"
+                literal = f"{ty}({c['value'] & 255}u8, {c['value'] >> 8}{high})"
+            elif ty not in ("bool", "Str"):
                 literal += ty
-            lines.append(f"const {name}_{c['name']} {ty} = {literal}")
+            # The ACE aggregate profile exposes constants via typed accessors.
+            lines.append(f"fn {name}_{c['name']}() {ty} {{ return {literal} }}")
         lines.append("type " + name + " {")
         for f in spec["fields"]:
-            ty = SCALAR.get(f["type"], auto_name(f["type"]))
+            ty = AUTO.get(f["type"], auto_name(f["type"]))
             if f["representation"] == "view":
                 ty = "Ros" + PAYLOAD.get(key, "Numeric") + "View"
             elif f["shape"] != "value":
@@ -186,7 +192,9 @@ def resolve(roots):
 
 
 def auto_source(records):
-    layouts = []
+    layouts = ["type RosI16 { lo u8; hi i8 }", "type RosU16 { lo u8; hi u8 }",
+               "fn ros_i16(v RosI16) int { return v.hi.as(int) * 256 + v.lo.as(int) }",
+               "fn ros_u16(v RosU16) int { return v.hi.as(int) * 256 + v.lo.as(int) }"]
     for view in ("Image", "Cloud", "Numeric"):
         layouts.append(f"type Ros{view}View {{ owner u64; generation u64; offset u64; length u64 }}")
     return "\n".join(layouts) + "\n" + "".join(r["auto"] for r in records.values())
@@ -246,12 +254,19 @@ def generate(roots, out):
 
 
 def admit(directory, key, expected):
-    # Re-derive only the requested closure, before loading native code.
-    current = resolve([key])
+    return admit_set(directory, {key: expected})
+
+
+def admit_set(directory, identities):
+    """Verify all requested roots and their common closure in one snapshot."""
+    current = resolve(identities)
     cached = json.loads(read(directory / "schema.json", BUDGET))
-    if current[key]["identity"] != expected or any(
-            cached.get(k) != v for k, v in current.items()):
-        raise ValueError(f"stale-identity: {key}")
+    for key, expected in identities.items():
+        if current[key]["identity"] != expected:
+            raise ValueError(f"stale-identity: {key}")
+    for key, record in current.items():
+        if cached.get(key) != record:
+            raise ValueError(f"stale-identity: {key}")
     # The on-disk bundle is a compilation unit. Consumers using one
     # interface need only that current closure, even in a larger cache.
     if (digest(canonical(cached)) != directory.name

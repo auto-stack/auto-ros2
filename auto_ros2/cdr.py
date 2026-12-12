@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 from struct import Struct, error
 
-from .schema import BUDGET, admit
+from .schema import BUDGET, admit_set
 
 FORMATS = dict(bool="B", byte="B", char="B", int8="b", uint8="B", int16="h",
                uint16="H", int32="i", uint32="I", int64="q", uint64="Q",
@@ -19,12 +19,23 @@ class Serialized:
     data: bytes
 
 
+class Package:
+    """Bindings share the same validated snapshot until the next load."""
+    def __init__(self, directory, identities):
+        self._records = admit_set(directory, identities)
+
+    def bind(self, key, part=""):
+        return Binding(self, key, part)
+
+
 class Binding:
-    def __init__(self, directory, key, identity, part=""):
-        self.records = admit(directory, key, identity)
+    def __init__(self, package, key, part=""):
+        self.records = package._records
+        if key not in self.records:
+            raise ValueError("unknown-type")
         if part not in self.records[key]["parts"]:
             raise ValueError("wrong-part")
-        self.key, self.part, self.identity = key, part, identity
+        self.key, self.part, self.identity = key, part, self.records[key]["identity"]
 
     def encode(self, fields):
         writer = _Stream(self.records)

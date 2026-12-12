@@ -24,10 +24,13 @@ Revalidate an expected digest using `auto_ros2.schema.admit(directory, key,
 expected)` before use. The expected identity comes from the consuming
 project lock. Do not derive it from incoming data.
 
-`auto_ros2.cdr.Binding` accepts the bundle path, key, expected digest and a
+`auto_ros2.cdr.Package(directory, identities)` validates a map of keys to expected digests once. Call `package.bind(key, part)` with a
 part such as `Request`, `Response`, `Goal`, `Feedback` or `Result`. Messages use
 an empty part. This is the explicit little-endian CDR1 interchange path.
-Numbers use their declared widths. Strings are strict UTF-8 without embedded
+The ACE aggregate profile uses RosI16 and RosU16 records (lo u8, hi i8 or
+u8) with ros_i16 and ros_u16 conversion functions. The native ROS side uses
+16-bit integers. Constants have typed zero-argument accessors. Other
+numbers use their declared widths. Strings are strict UTF-8 without embedded
 NUL, bounded in bytes. The default string budget and aggregate sequence
 element budget are 65536 each. The wire budget is 64 MiB. Unknown IDL
 constructs and wstring are rejected. Type support and package contents

@@ -14,7 +14,7 @@ from rclpy.serialization import deserialize_message, serialize_message
 from rosidl_runtime_py.utilities import get_message, get_service, get_action
 
 from auto_ros2 import schema
-from auto_ros2.cdr import Binding
+from auto_ros2.cdr import Package
 
 ADD = "example_interfaces/srv/AddTwoInts"
 IMAGE = "sensor_msgs/msg/Image"
@@ -58,7 +58,9 @@ class Interfaces(unittest.TestCase):
         cls.records = json.loads((cls.path / "schema.json").read_bytes())
 
     def bind(self, key, part=""):
-        return Binding(self.path, key, self.records[key]["identity"], part)
+        if not hasattr(self, "package"):
+            self.package = Package(self.path, {k: self.records[k]["identity"] for k in ROOTS})
+        return self.package.bind(key, part)
 
     def roundtrip(self, key, part, fields):
         native = {"srv": get_service, "action": get_action, "msg": get_message}[key.split("/")[1]](key)
@@ -116,12 +118,32 @@ class Interfaces(unittest.TestCase):
     def test_av_values(self):
         src = (self.path / "interfaces.at").read_text()
         req = self.roundtrip(ADD, "Request", dict(a=2147483648, b=1))
+        imu = self.roundtrip("sensor_msgs/msg/Imu", "", fixture(self.records, "sensor_msgs/msg/Imu", ""))
+        axis = ", ".join(f"{x}f64" for x in imu.orientation_covariance)
         body = f"""
 fn main() i64 {{
+    if ros_i16(RosI16(0u8, -127i8)) != -32512 {{ return 0i64 }}
+    if ros_u16(RosU16(255u8, 255u8)) != 65535 {{ return 0i64 }}
+    if Ros_lab_interfaces_msg_Sample_LIMIT() != 4u8 {{ return 0i64 }}
     let r = Ros_example_interfaces_srv_AddTwoInts_Request({req.a}i64, {req.b}i64)
     let s = Ros_example_interfaces_srv_AddTwoInts_Response(r.a + r.b)
     let t = Ros_geometry_msgs_msg_Twist(Ros_geometry_msgs_msg_Vector3(1.25f64, 0.0f64, 0.0f64), Ros_geometry_msgs_msg_Vector3(0.0f64, 0.0f64, 0.0f64))
     if t.linear.x != 1.25f64 {{ return 0i64 }}
+    var orientation = [{axis}]
+    var velocity = [{axis}]
+    var acceleration = [{axis}]
+    let imu = Ros_sensor_msgs_msg_Imu(
+        Ros_std_msgs_msg_Header(Ros_builtin_interfaces_msg_Time(3, 3u32), "frame"),
+        Ros_geometry_msgs_msg_Quaternion(0.0f64, 0.0f64, 0.0f64, 1.0f64),
+        orientation.move,
+        Ros_geometry_msgs_msg_Vector3(1.25f64, 0.0f64, 0.0f64),
+        velocity.move,
+        Ros_geometry_msgs_msg_Vector3(1.25f64, 0.0f64, 0.0f64),
+        acceleration.move)
+    if imu.orientation_covariance.get(8) != {imu.orientation_covariance[8]}f64 {{ return 0i64 }}
+    if imu.angular_velocity.x != {imu.angular_velocity.x}f64 {{ return 0i64 }}
+    let pose = Ros_turtlesim_msg_Pose(1.25f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    if pose.x != 1.25f32 {{ return 0i64 }}
     return s.sum
 }}
 """
