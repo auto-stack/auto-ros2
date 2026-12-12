@@ -86,6 +86,7 @@ class Interfaces(unittest.TestCase):
         check(msg, fields)
         decoded = binding.decode(dataclasses.replace(packet, data=wire))
         self.assertEqual(decoded, fields)
+        self.assertEqual(binding.encode(decoded), packet)
         return msg
 
     def test_all_interfaces(self):
@@ -196,6 +197,28 @@ fn main() i64 {{
         with self.assertRaisesRegex(ValueError, "wrong-type"):
             self.bind(FIB, "Feedback").decode(self.bind(OTHER, "Feedback").encode(
                 {"partial_sequence": [1, 2]}))
+
+    def test_declaration_drift(self):
+        original = schema.read
+        for source, replacement, diagnostic in [
+                (b"LIMIT=4", b"LIMIT=6", "constant"),
+                (b"uint8 LIMIT=4", b"", "constant"),
+                (b"low -7", b"low -9", "default"),
+                (b"low -7", b"low", "default"),
+                (b"0.0, 1.0", b"0.0, 3.0", "default")]:
+            def changed(path, *args):
+                data = original(path, *args)
+                return data.replace(source, replacement) if path.name == "Sample.msg" else data
+
+            with tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp) / "out"
+                with patch.object(schema, "read", changed), self.assertRaisesRegex(
+                        ValueError, f"idl-{diagnostic}-mismatch"):
+                    schema.generate([SAMPLE], out)
+                self.assertFalse(out.exists())
+        b = self.bind(SAMPLE)
+        self.assertEqual(b.records[SAMPLE]["parts"][""]["constants"][0]["value"], 4)
+        self.assertEqual(get_message(SAMPLE)().low, -7)
 
     def test_malformed_sources(self):
         original = schema.read

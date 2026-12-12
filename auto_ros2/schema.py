@@ -64,10 +64,11 @@ def field(f):
                 bound=t.string_upper_bound, default=f.default_value)
 
 
-def verify_fields(key, suffix, definition, fields):
+def verify_fields(key, suffix, definition, fields, constants):
     kind = key.split("/")[1]
     part = suffix.lower() + ("_message" if kind == "srv" else "")
-    structure = (getattr(definition, part) if part else definition).structure
+    message = getattr(definition, part) if part else definition
+    structure = message.structure
     qualified = "/".join(structure.namespaced_type.namespaced_name())
     if qualified != key + ("_" + suffix if suffix else ""):
         raise ValueError("idl-name-mismatch")
@@ -94,6 +95,26 @@ def verify_fields(key, suffix, definition, fields):
         expected = [("structure_needs_at_least_one_member", "uint8", "value", None, None)]
     if actual != expected:
         raise ValueError(f"idl-field-mismatch: {key} {actual} != {expected}")
+
+    for member, f in zip(structure.members, fields):
+        default = f["default"]
+        if isinstance(default, list):
+            # rosidl_adapter emits arrays as the repr of a tuple.
+            default = repr(tuple(default))
+        actual = (member.get_annotation_value("default")["value"]
+                  if member.has_annotation("default") else None)
+        if canonical(actual) != canonical(default):
+            raise ValueError(f"idl-default-mismatch: {key}.{member.name}")
+    values = []
+    for c in message.constants:
+        if isinstance(c.type, idl_types.AbstractString):
+            name = "string"
+        else:
+            name = {"float": "float32", "double": "float64", "boolean": "bool",
+                    "octet": "byte"}.get(c.type.typename, c.type.typename)
+        values.append((c.name, name, c.value))
+    if canonical(values) != canonical([(c.name, str(c.type), c.value) for c in constants]):
+        raise ValueError(f"idl-constant-mismatch: {key}")
 
 
 def auto_name(key):
@@ -163,7 +184,7 @@ def resolve(roots):
         for suffix in SEGMENTS[kind]:
             msg = getattr(parsed, suffix.lower()) if suffix else parsed
             fields = [field(f) for f in msg.fields]
-            verify_fields(key, suffix, definition, fields)
+            verify_fields(key, suffix, definition, fields, msg.constants)
             for f in fields:
                 typ = f["type"]
                 if "/" in typ:

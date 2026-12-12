@@ -26,7 +26,10 @@ project lock. Do not derive it from incoming data.
 
 `auto_ros2.cdr.Package(directory, identities)` validates a map of keys to expected digests once. Call `package.bind(key, part)` with a
 part such as `Request`, `Response`, `Goal`, `Feedback` or `Result`. Messages use
-an empty part. This is the explicit little-endian CDR1 interchange path.
+an empty part. This is the explicit little-endian CDR1 interchange path. Decoding large fields
+returns a read-only byte memoryview. Re-encoding accepts this contiguous
+view and materializes a new wire buffer. Forward the original Serialized
+object unchanged when no transformation is needed.
 The ACE aggregate profile uses RosI16 and RosU16 records (lo u8, hi i8 or
 u8) with ros_i16 and ros_u16 conversion functions. The native ROS side uses
 16-bit integers. Constants have typed zero-argument accessors. Other

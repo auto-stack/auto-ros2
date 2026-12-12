@@ -144,3 +144,53 @@ fn numeric_block() {
     assert_eq!(values.as_ptr(), msg.spectrum.as_ptr());
     assert_eq!(view.block(OWNER, 1..3), Err(Error::Bounds));
 }
+
+#[test]
+fn packed_and_empty() {
+    let image = Image {
+        height: 2,
+        width: 2,
+        step: 2,
+        encoding: "mono8".into(),
+        data: vec![1, 2, 3, 4].into(),
+        ..Default::default()
+    };
+    let v = schema::view_image(OWNER, &image).unwrap();
+    assert_eq!(v.row(OWNER, 1).unwrap(), [3, 4]);
+    let raw = v.block(OWNER, 0..2).unwrap();
+    assert_eq!(raw.as_ptr(), image.data.as_ptr());
+    let extra = raw.to_vec();
+    assert_eq!(raw, extra);
+    assert_ne!(extra.as_ptr(), image.data.as_ptr());
+
+    let mut cloud = PointCloud2 {
+        width: 2,
+        height: 1,
+        point_step: 4,
+        row_step: 8,
+        fields: vec![PointField {
+            name: "x".into(),
+            offset: 0,
+            datatype: 7,
+            count: 1,
+        }]
+        .into(),
+        data: [1.25f32, -2.0]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect::<Vec<_>>()
+            .into(),
+        ..Default::default()
+    };
+    let v = schema::view_cloud(OWNER, &cloud).unwrap();
+    assert_eq!(v.block(OWNER, 0..1).unwrap().as_ptr(), cloud.data.as_ptr());
+    let mut values = [0.0; 2];
+    v.column(OWNER, "x", 0, 0..1, &mut values).unwrap();
+    assert_eq!(values, [1.25, -2.0]);
+    cloud.width = 0;
+    cloud.row_step = 0;
+    cloud.data = Default::default();
+    let empty = schema::view_cloud(OWNER, &cloud).unwrap();
+    assert!(empty.row(OWNER, 0).unwrap().is_empty());
+    empty.column(OWNER, "x", 0, 0..1, &mut []).unwrap();
+}

@@ -130,7 +130,10 @@ class _Stream:
             return self.element(f, value)
         n = f["size"]
         if not self.reading and f["representation"] == "view":
-            if not isinstance(value, bytes):
+            if isinstance(value, memoryview):
+                if not (value.readonly and value.c_contiguous and value.format == "B" and value.ndim == 1):
+                    raise ValueError("expected-readonly-byte-view")
+            elif not isinstance(value, bytes):
                 raise ValueError("expected-bytes")
             width = Struct("<" + FORMATS[f["type"]]).size
             if len(value) % width:
@@ -138,9 +141,7 @@ class _Stream:
             length = len(value) // width
         elif not self.reading and isinstance(value, (bytes, list, tuple)):
             length = len(value)
-        else:
-            length = None
-        if not self.reading and not isinstance(value, (list, tuple, bytes)):
+        elif not self.reading:
             raise ValueError("expected-array")
         if f["shape"] == "sequence":
             if self.reading:
@@ -157,7 +158,7 @@ class _Stream:
             start = self.span(n * width, width)
             if self.reading:
                 return memoryview(self.data)[start:self.pos]
-            if not isinstance(value, bytes) or len(value) != n * width:
+            if len(value) != n * width:
                 raise ValueError("expected-bytes")
             self.data[start:self.pos] = value
             return
