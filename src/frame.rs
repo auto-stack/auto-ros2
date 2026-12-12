@@ -56,6 +56,8 @@ pub struct Metrics {
     pub copied_bytes: AtomicUsize,
     pub evicted: AtomicUsize,
     pub refused: AtomicUsize,
+    pub invalid_layout: AtomicUsize,
+    pub over_budget: AtomicUsize,
     pub published: AtomicUsize,
     pub publish_failed: AtomicUsize,
 }
@@ -250,7 +252,16 @@ impl Session {
         let q = queue.clone();
         let m = metrics.clone();
         self.subscribe::<M>(topic, profile, move |msg| {
-            if q.lock().unwrap().insert(&epoch, &m, msg).is_err() {
+            if let Err(err) = q.lock().unwrap().insert(&epoch, &m, msg) {
+                match err {
+                    Failure::InvalidLayout => {
+                        m.invalid_layout.fetch_add(1, Relaxed);
+                    }
+                    Failure::ResourceLimit => {
+                        m.over_budget.fetch_add(1, Relaxed);
+                    }
+                    _ => {}
+                }
                 m.refused.fetch_add(1, Relaxed);
             }
         })?;

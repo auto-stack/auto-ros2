@@ -28,19 +28,17 @@ Install the lab_interfaces overlay before generating the schema.
   optionally 2 for feedback, then 3 for success or 4 for abort. Accepted
   Measure goals honor cancellation. For a service use 3 once. The reply is
   queued, so keep the executor running until the peer has received it.
-* ros_receive returns an owned native frame. ros_retain modes 0, 1 and 2
+* ros_receive delivers an ACE-managed four-byte descriptor. Decode the little-endian handle as in fixtures/data.at, retain before view_close, then close the descriptor. A late completion or cancelled event releases the descriptor and its hold. ros_retain modes 0, 1 and 2
   respectively retain the owner, simulate unavailable retention with permission
   to materialize once, or reject that fallback. ros_mode returns 0 for retained
-  and 1 for materialized. ros_borrow issues a one-use thread-local ticket for
-  ros_row_sum, invalidated on another borrow or SDK event start. The actual
-  slice only exists during this synchronous operation. An empty field sums
+  and 1 for materialized. ros_row_sum borrows directly from the owner for one synchronous operation. No slice or access ticket escapes. An empty field sums
   active row bytes excluding padding, a named field sums numeric component 0
   over at most 4096 points, converted to i32. ros_forward publishes the same
   typed frame. ros_image allocates an exclusive mono8 output. ros_fill writes
   a byte, ros_publish consumes the output. The generic Rust Writer also
   supports PointCloud2. Unknown layouts fail validation.
-* ros_stat indices 0..9 report live frames, live bytes, accepted, released,
-  copies, copied bytes, evicted, refused, published and publish failures.
+* ros_stat indices 0..11 report live frames, live bytes, accepted, released,
+  copies, copied bytes, evicted, refused, published, publish failures, invalid layouts and over-budget refusals. Sample reports accepted and refused counts.
   Use the inbox handle or 0 for writers. ros_meter(0) resets process-wide Rust
   counters. Indices 1..4 report allocations, allocations of at least 64 KiB,
   their bytes, and batch reads. Use an isolated process for measurements.
@@ -65,3 +63,6 @@ Install the lab_interfaces overlay before generating the schema.
 
 Prepare the borrow conformance checks with `cargo build --locked --offline`
 and `bash tools/check-borrows` using a fresh target for this overlay.
+
+Prepare the AV port tests with `bash tools/prepare-ports "$A/provider"` after
+the SDK and runtime builds. Run `"$A/provider/check-ports" --exact cancelled_receive_and_overflow`.

@@ -245,6 +245,8 @@ fn queue_drops_and_cloud() {
     out.send(invalid).unwrap();
     out.send(image(65, 4)).unwrap();
     until(|| last.metrics.refused.load(Acquire) == 2);
+    assert_eq!(last.metrics.invalid_layout.load(Acquire), 1);
+    assert_eq!(last.metrics.over_budget.load(Acquire), 1);
     let inbox = s
         .inbox::<PointCloud2>("cloud", q, 1 << 20, Overflow::Newest)
         .unwrap();

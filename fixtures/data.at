@@ -16,7 +16,8 @@ fn main() int {
     print(ros_fill(node, img, 7))
     print(ros_publish(node, img, pubid))
     print(ros_fill(node, img, 8))
-    let frame = ros_receive(node, sub, 3000).wait
+    let packet = ros_receive(node, sub, 3000).wait
+    let frame = view_at(packet, 0) + view_at(packet, 1) * 256 + view_at(packet, 2) * 65536 + view_at(packet, 3) * 16777216
     let owner = ros_retain(node, frame, 0)
     print(ros_meter(2))
     print(ros_mode(node, owner))
@@ -24,11 +25,14 @@ fn main() int {
     print(ros_mode(node, copy))
     print(ros_retain(node, frame, 2))
     let tick = ros_timer(node, 50)
-    let ticket = ros_borrow(node, frame)
+    view_close(packet)
+    let h = Task.spawn("Listener", 1)
+    let reply1 = h.ask(41).wait
+    print(reply1)
     let event = ros_next(node, tick, 1000).wait
-    print(ros_row_sum(node, ticket, 0, ""))
-    print(ros_row_sum(node, ros_borrow(node, owner), 0, ""))
-    print(ros_row_sum(node, ros_borrow(node, copy), 0, ""))
+    print(ros_row_sum(node, frame, 0, ""))
+    print(ros_row_sum(node, owner, 0, ""))
+    print(ros_row_sum(node, copy, 0, ""))
     print(ros_forward(node, copy, echo))
     let confirmation = ros_next(node, ack, 3000).wait
     print(ros_value(node, confirmation).as(int))

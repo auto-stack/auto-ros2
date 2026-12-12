@@ -137,7 +137,7 @@ def data(node, cmd):
 
     node.create_subscription(Image, "/lab/frames_echo", verify, 3)
     with process(cmd) as child:
-        check(child, "0 0 -32 0 0 1 -95 -12 7168 7168 0 1 2 1 1048576 0 0 0 0 0")
+        check(child, "0 0 -32 0 0 1 -95 42 -12 7168 7168 0 1 2 1 1048576 -12 0 0 0 0")
     deadline = time.monotonic() + 1
     while not frames and time.monotonic() < deadline:
         time.sleep(.005)

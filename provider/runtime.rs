@@ -101,22 +101,62 @@ fn budget(ms: i32) -> Result<Duration> {
     }
     Ok(Duration::from_millis(ms as u64))
 }
-thread_local! {
-    static ACCESS:std::cell::Cell<Option<(i32,i32,i32)>>=const {std::cell::Cell::new(None)};
+enum Completion {
+    Scalar,
+    Handle(i32),
+    Frame(i32),
 }
-fn event(ctx: i64, port: u64, run: impl FnOnce() -> Result<i32> + Send + 'static) -> i32 {
+type DescriptorMap = HashMap<u64, (i32, Box<[u8; 4]>)>;
+fn descriptors() -> &'static Mutex<DescriptorMap> {
+    static MAP: OnceLock<Mutex<DescriptorMap>> = OnceLock::new();
+    MAP.get_or_init(Default::default)
+}
+unsafe extern "C" fn drop_frame(id: u64) {
+    let removed = descriptors().lock().unwrap().remove(&id);
+    if let Some((node, _)) = removed {
+        ros_release(node, id as i32);
+    }
+}
+fn finish(ctx: i64, port: u64, completion: Completion, value: i32) {
+    match completion {
+        Completion::Frame(node) => {
+            if value <= 0 {
+                ace_port_complete_status(ctx, port, value);
+                return;
+            }
+            // The host owns this four-byte descriptor through take, cancel or
+            // drain. The RMW payload stays in the session behind the key.
+            let bytes = Box::new(value.to_le_bytes());
+            let ptr = bytes.as_ptr();
+            let owner = value as u64;
+            descriptors().lock().unwrap().insert(owner, (node, bytes));
+            ace_port_complete_view(ctx, port, ptr, 4, owner, 1, drop_frame);
+        }
+        other => {
+            if ace_port_complete_i32(ctx, port, value) != 0 && value > 0 {
+                if let Completion::Handle(node) = other {
+                    ros_release(node, value);
+                }
+            }
+        }
+    }
+}
+fn event(
+    completion: Completion,
+    ctx: i64,
+    port: u64,
+    run: impl FnOnce() -> Result<i32> + Send + 'static,
+) -> i32 {
     static ACTIVE: AtomicUsize = AtomicUsize::new(0);
     if ACTIVE.fetch_add(1, AcqRel) >= 64 {
         ACTIVE.fetch_sub(1, Release);
         return -34;
     }
-    // No borrowed access ticket can travel through a completion port.
-    ACCESS.set(None);
     let worker = std::thread::Builder::new().spawn(move || {
         let value =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| code(run()))).unwrap_or(-5);
         ACTIVE.fetch_sub(1, Release);
-        let _ = ace_port_complete_i32(ctx, port, value);
+        finish(ctx, port, completion, value);
     });
     if worker.is_err() {
         ACTIVE.fetch_sub(1, Release);
@@ -148,7 +188,7 @@ pub fn ros_open(name: &str, namespace: &str) -> i32 {
 }
 // auto-ffi fn ros_close symbol=ros2.close.v1 form=complete_event
 pub fn ros_close(ctx: i64, port: u64, node: i32, ms: i32) -> i32 {
-    event(ctx, port, move || {
+    event(Completion::Scalar, ctx, port, move || {
         let t = budget(ms)?;
         let Some(state) = nodes().lock().unwrap().get(&node).cloned() else {
             return Ok(0);
@@ -206,22 +246,30 @@ pub fn ros_now(node: i32) -> i32 {
         s.put(ns)
     }))
 }
-type Rx = async_std::channel::Receiver<i64>;
+#[derive(Clone)]
+struct Rx {
+    queue: async_std::channel::Receiver<i64>,
+    metrics: Arc<Metrics>,
+}
 // auto-ffi fn ros_timer symbol=ros2.timer.v1 form=pure ret=i32
 pub fn ros_timer(node: i32, period: i32) -> i32 {
     code(with(node, |s| {
         let (tx, rx) = async_std::channel::bounded::<i64>(1);
+        let metrics = Arc::new(Metrics::default());
+        let m = metrics.clone();
         s.session.timer(budget(period)?, move || {
-            let _ = tx.try_send(1);
+            if tx.try_send(1).is_err() {
+                m.refused.fetch_add(1, Relaxed);
+            }
         })?;
-        s.put(rx)
+        s.put(Rx { queue: rx, metrics })
     }))
 }
 // auto-ffi fn ros_next symbol=ros2.next.v1 form=complete_event
 pub fn ros_next(ctx: i64, port: u64, node: i32, key: i32, ms: i32) -> i32 {
-    event(ctx, port, move || {
+    event(Completion::Handle(node), ctx, port, move || {
         let rx = with(node, |s| s.get::<Rx>(key).cloned())?;
-        let v = block_on(async_std::future::timeout(budget(ms)?, rx.recv()))
+        let v = block_on(async_std::future::timeout(budget(ms)?, rx.queue.recv()))
             .map_err(|_| Failure::DeadlineUnknown)?
             .map_err(|_| Failure::Disconnected)?;
         with(node, |s| s.put(v))
@@ -283,10 +331,16 @@ pub fn ros_subscribe(node: i32, name: &str, kind: i32, flags: i32) -> i32 {
             }
             3 => {
                 let (tx, rx) = async_std::channel::bounded::<i64>(3);
+                let metrics = Arc::new(Metrics::default());
+                let m = metrics.clone();
                 s.session.subscribe::<Sample>(name, q, move |msg| {
-                    let _ = tx.try_send(msg.offset);
+                    if tx.try_send(msg.offset).is_err() {
+                        m.refused.fetch_add(1, Relaxed);
+                    } else {
+                        m.accepted.fetch_add(1, Relaxed);
+                    }
                 })?;
-                s.put(rx)
+                s.put(Rx { queue: rx, metrics })
             }
             _ => Err(Failure::InvalidLayout),
         }
@@ -294,7 +348,7 @@ pub fn ros_subscribe(node: i32, name: &str, kind: i32, flags: i32) -> i32 {
 }
 // auto-ffi fn ros_ready symbol=ros2.ready.v1 form=complete_event
 pub fn ros_ready(ctx: i64, port: u64, node: i32, key: i32, ms: i32) -> i32 {
-    event(ctx, port, move || {
+    event(Completion::Scalar, ctx, port, move || {
         let start = std::time::Instant::now();
         let t = budget(ms)?;
         loop {
@@ -317,9 +371,9 @@ pub fn ros_ready(ctx: i64, port: u64, node: i32, key: i32, ms: i32) -> i32 {
         }
     })
 }
-// auto-ffi fn ros_receive symbol=ros2.receive.v1 form=complete_event
+// auto-ffi fn ros_receive symbol=ros2.receive.v1 form=complete_event ret=view
 pub fn ros_receive(ctx: i64, port: u64, node: i32, key: i32, ms: i32) -> i32 {
-    event(ctx, port, move || {
+    event(Completion::Frame(node), ctx, port, move || {
         let t = budget(ms)?;
         if let Ok(q) = with(node, |s| s.get::<Arc<Inbox<Image>>>(key).cloned()) {
             let f = block_on(q.receive(t))?;
@@ -362,17 +416,6 @@ pub fn ros_forward(node: i32, key: i32, publisher: i32) -> i32 {
         Ok(0)
     }))
 }
-// auto-ffi fn ros_borrow symbol=ros2.borrow.v1 form=pure ret=i32
-pub fn ros_borrow(node: i32, key: i32) -> i32 {
-    code(with(node, |s| {
-        if s.get::<Frame<Image>>(key).is_err() {
-            s.get::<Frame<PointCloud2>>(key)?;
-        }
-        let ticket = id()?;
-        ACCESS.set(Some((node, ticket, key)));
-        Ok(ticket)
-    }))
-}
 mod meter;
 fn batch<M: Payload>(f: &Frame<M>, s: &Session, row: i32, field: &str) -> Result<i32> {
     meter::BATCHES.fetch_add(1, Relaxed);
@@ -395,12 +438,8 @@ fn batch<M: Payload>(f: &Frame<M>, s: &Session, row: i32, field: &str) -> Result
     })?
 }
 // auto-ffi fn ros_row_sum symbol=ros2.row_sum.v1 form=pure ret=i32
-pub fn ros_row_sum(node: i32, ticket: i32, row: i32, field: &str) -> i32 {
+pub fn ros_row_sum(node: i32, key: i32, row: i32, field: &str) -> i32 {
     code(with(node, |s| {
-        let (_, _, key) = ACCESS
-            .take()
-            .filter(|(session, n, _)| *session == node && *n == ticket)
-            .ok_or(Failure::WrongSession)?;
         if let Ok(f) = s.get::<Frame<Image>>(key) {
             batch(f, &s.session, row, field)
         } else {
@@ -458,6 +497,8 @@ pub fn ros_stat(node: i32, key: i32, metric: i32) -> i32 {
         }
         let m = if key == 0 {
             &s.meter
+        } else if let Ok(q) = s.get::<Rx>(key) {
+            &q.metrics
         } else if let Ok(q) = s.get::<Arc<Inbox<Image>>>(key) {
             &q.metrics
         } else {
@@ -472,6 +513,8 @@ pub fn ros_stat(node: i32, key: i32, metric: i32) -> i32 {
             7 => &m.refused,
             8 => &m.published,
             9 => &m.publish_failed,
+            10 => &m.invalid_layout,
+            11 => &m.over_budget,
             _ => return Err(Failure::Rejected),
         };
         i32::try_from(v.load(Acquire)).map_err(|_| Failure::ResourceLimit)
@@ -493,7 +536,7 @@ pub fn ros_pair(node: i32, a: i64, b: i64) -> i32 {
 }
 // auto-ffi fn ros_call symbol=ros2.call.v1 form=complete_event
 pub fn ros_call(ctx: i64, port: u64, node: i32, key: i32, args: i32, ms: i32) -> i32 {
-    event(ctx, port, move || {
+    event(Completion::Handle(node), ctx, port, move || {
         let (a, b) = with(node, |s| s.take::<(i64, i64)>(args))?;
         let t = budget(ms)?;
         let result = if let Ok(client) = with(node, |s| s.get::<Arc<Rpc<ScaleType>>>(key).cloned())
@@ -509,7 +552,7 @@ pub fn ros_call(ctx: i64, port: u64, node: i32, key: i32, args: i32, ms: i32) ->
 type LiveGoal = Arc<Mutex<Goal<MeasureType>>>;
 // auto-ffi fn ros_goal symbol=ros2.goal.v1 form=complete_event
 pub fn ros_goal(ctx: i64, port: u64, node: i32, key: i32, count: i32, ms: i32) -> i32 {
-    event(ctx, port, move || {
+    event(Completion::Handle(node), ctx, port, move || {
         let client = with(node, |s| s.get::<Arc<Actions<MeasureType>>>(key).cloned())?;
         let g = block_on(client.start(Measure_Goal { count }, budget(ms)?))?;
         with(node, |s| s.put(Arc::new(Mutex::new(g))))
@@ -517,24 +560,33 @@ pub fn ros_goal(ctx: i64, port: u64, node: i32, key: i32, count: i32, ms: i32) -
 }
 // auto-ffi fn ros_goal_event symbol=ros2.goal_event.v1 form=complete_event
 pub fn ros_goal_event(ctx: i64, port: u64, node: i32, key: i32, op: i32, ms: i32) -> i32 {
-    event(ctx, port, move || {
-        let g = with(node, |s| s.get::<LiveGoal>(key).cloned())?;
-        let mut g = g.try_lock().map_err(|_| Failure::ResourceLimit)?;
-        let t = budget(ms)?;
-        match op {
-            1 => {
-                let v = block_on(g.feedback(t))?.current;
-                with(node, |s| s.put(i64::from(v)))
+    event(
+        if matches!(op, 1 | 4) {
+            Completion::Handle(node)
+        } else {
+            Completion::Scalar
+        },
+        ctx,
+        port,
+        move || {
+            let g = with(node, |s| s.get::<LiveGoal>(key).cloned())?;
+            let mut g = g.try_lock().map_err(|_| Failure::ResourceLimit)?;
+            let t = budget(ms)?;
+            match op {
+                1 => {
+                    let v = block_on(g.feedback(t))?.current;
+                    with(node, |s| s.put(i64::from(v)))
+                }
+                2 => Ok(block_on(g.cancel(t))? as i32),
+                3 => Ok(block_on(g.result(t))?.0 as i32),
+                4 => {
+                    let v = block_on(g.result(t))?.1.total;
+                    with(node, |s| s.put(v))
+                }
+                _ => Err(Failure::Rejected),
             }
-            2 => Ok(block_on(g.cancel(t))? as i32),
-            3 => Ok(block_on(g.result(t))?.0 as i32),
-            4 => {
-                let v = block_on(g.result(t))?.1.total;
-                with(node, |s| s.put(v))
-            }
-            _ => Err(Failure::Rejected),
-        }
-    })
+        },
+    )
 }
 
 use async_std::channel::{bounded, Receiver, Sender};
@@ -578,7 +630,7 @@ pub fn ros_server(node: i32, name: &str, kind: i32) -> i32 {
 }
 // auto-ffi fn ros_request symbol=ros2.request.v1 form=complete_event
 pub fn ros_request(ctx: i64, port: u64, node: i32, key: i32, ms: i32) -> i32 {
-    event(ctx, port, move || {
+    event(Completion::Handle(node), ctx, port, move || {
         let rx = with(node, |s| s.get::<Requests>(key).cloned())?;
         let r = block_on(async_std::future::timeout(budget(ms)?, rx.recv()))
             .map_err(|_| Failure::DeadlineUnknown)?

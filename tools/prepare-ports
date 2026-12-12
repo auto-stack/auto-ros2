@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+sdk=$(cd "$(dirname "$0")/.." && pwd)
+out=${1:?built runtime directory}
+deps=${CARGO_TARGET_DIR:?}/debug/deps
+cp "$sdk/provider/check_ports.rs" "$out/src/"
+args=()
+for dep in ace_av_core ros_env async_std rclrs; do
+  args+=(--extern "$dep=$(ls "$deps"/lib"$dep"-*.rlib)")
+done
+IFS=: read -ra paths <<< "$LD_LIBRARY_PATH"
+for path in "${paths[@]}"; do args+=(-L "native=$path"); done
+rustc --edition=2021 --test -L "dependency=$deps" "${args[@]}" \
+  --extern auto_ros2="$CARGO_TARGET_DIR/debug/libauto_ros2.rlib" \
+  "$out/src/check_ports.rs" -o "$out/check-ports"
