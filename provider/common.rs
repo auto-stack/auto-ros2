@@ -93,6 +93,7 @@ enum Completion {
     Scalar,
     Handle(i32),
     #[cfg(not(feature = "legacy"))]
+    #[allow(dead_code)] // A publisher-only selection has no receive operations.
     Record(i32),
     #[cfg(feature = "legacy")]
     Frame(i32),
