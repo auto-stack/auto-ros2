@@ -49,7 +49,9 @@ def run(node, backend, mode, root):
             assert peer.poll() is None, f"{mode} exited before discovery"
             return connected(match)
 
-        until(ready)
+        # rosbag discovers the topic from its publisher before subscribing.
+        if mode == "rviz":
+            until(ready)
         with process(cmd) as child:
             until(lambda: source.get_subscription_count() > 0 and ready())
             time.sleep(.15)
