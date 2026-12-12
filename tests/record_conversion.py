@@ -101,7 +101,7 @@ def collections():
                              "terminal offset does not match column length",
                              "non-contiguous block", "decreasing or overflowing offset",
                              "exceeds 64 MiB"])
-    print("AV A2R fixed 1/2/3 bounded 3/4 nested rows=3 labels=3 total=65536/65537 sent=2")
+    print("AV A2R fixed 1/2/3 bounded 3/4 nested rows=3 labels=3 rejected=17/18bytes total=65536/65537 sent=2")
 
 
 def residency():

@@ -76,7 +76,8 @@ mod columns {
             if let Some(counter) = &mut used {
                 count(path, n, exact, max, counter)?;
             } else if n > max {
-                return Err(invalid(path, "text offset exceeds bound"));
+                eprintln!("{path}: {n} Unicode scalars exceed {max} UTF-8 bytes");
+                return Err(Failure::ResourceLimit);
             }
         }
         Ok(*data.last().unwrap() as usize)

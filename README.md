@@ -303,7 +303,8 @@ Use the generated `Ros_pkg_msg_Name_default()` for declared defaults.
 A fixed array must have exactly the declared length. Parent elements and
 their nested sequence items share the 65,536 item budget. Each string must
 fit both its declaration and 65,536 UTF-8 bytes. Generated operations use
-typed columns, with blocks of up to 8192 items and checked offsets.
+typed columns, with checked offsets and numeric blocks of up to 8192 items.
+Text reads transfer up to 16,384 Unicode scalars per block.
 Keep the session's 64 MiB staging budget and ACE's independent Foreign
 limits in mind (64 KiB per call and 1 MiB per run). The project AV host
 has 16,777,216 steps, 64 MiB of live slot data and an eight second wall
