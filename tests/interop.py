@@ -83,8 +83,16 @@ def serve(node, cmd):
 
 def consume(node, cmd, gain=2):
     samples = []
-    node.create_subscription(Sample, "/lab/sample",
-                             lambda m: samples.append((m.delta, m.offset)), 10)
+    replies = node.create_publisher(Sample, "/lab/reply", 3)
+
+    def echo(msg):
+        samples.append((msg.delta, msg.offset))
+        deadline = time.monotonic() + 1
+        while not replies.get_subscription_count() and time.monotonic() < deadline:
+            time.sleep(.01)
+        replies.publish(msg)
+
+    node.create_subscription(Sample, "/lab/sample", echo, 10)
 
     def scale(request, response):
         response.output = request.input * 3

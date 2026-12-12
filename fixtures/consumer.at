@@ -5,7 +5,7 @@ task Listener {
 }
 fn main() int {
     let node = ros_open("auto_consumer", "/lab")
-    let sub = ros_subscribe(node, "sample", 3, 1)
+    let sub = ros_subscribe(node, "reply", 3, 1)
     let out = ros_publisher(node, "sample", 3, 1)
     let matched = ros_ready(node, out, 3000).wait
     let gain = ros_integer(node, "gain", 2)

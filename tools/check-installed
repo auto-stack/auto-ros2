@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+"""Run the prepared, installed sample or one selected case. No compilation here."""
+import argparse
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+
+start = time.monotonic()
+parser = argparse.ArgumentParser()
+parser.add_argument("--case", help="one installed case, e.g. matrix-av")
+parser.add_argument("--domain", type=int, default=84)
+parser.add_argument("--prepared", type=Path, help="precompiled test bytecode directory")
+args = parser.parse_args()
+assert os.environ["ROS_LOCALHOST_ONLY"] == "1"
+assert Path(os.environ["TMPDIR"]).is_absolute()
+tests = Path(__file__).resolve().parents[1] / "tests"
+cases = {}
+for backend in ("av", "a2r"):
+    for case in ("consumer", "data", "cost", "lifecycle", "matrix", "inspect", "launch"):
+        cases[f"{case}-{backend}"] = ["installed.py", case, backend]
+    for case in ("bag", "rviz"):
+        cases[f"{case}-{backend}"] = ["ros_tools.py", backend, case]
+for case in ("overlay", "runtime"):
+    cases[case] = ["admission.py", case]
+if args.case:
+    cases = {args.case: cases[args.case]}
+assert cases and 0 <= args.domain <= 101
+print("discovered", len(cases), time.monotonic() - start, flush=True)
+for name, (script, *params) in cases.items():
+    begin = time.monotonic()
+    env = dict(os.environ, ROS_DOMAIN_ID=str(args.domain), AUTO_ROS_METER="1",
+               PYTHONDONTWRITEBYTECODE="1", PYTHONNOUSERSITE="1")
+    entry = args.prepared / (script + "c") if args.prepared else tests / script
+    result = subprocess.run([sys.executable, entry, *params], env=env, text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=10)
+    elapsed = time.monotonic() - begin
+    print(name, f"{elapsed:.4f}", result.returncode, result.stdout, flush=True)
+    result.check_returncode()
+    assert elapsed < 10
+    if script != "admission.py":
+        assert re.search(r"host_allocs=[1-9]\d* host_large=0 host_bytes=0", result.stdout), name
+print("passed", len(cases), "total", time.monotonic() - start)

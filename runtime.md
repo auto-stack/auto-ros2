@@ -37,8 +37,12 @@ Install the lab_interfaces overlay before generating the schema.
   typed frame. ros_image allocates an exclusive mono8 output. ros_fill writes
   a byte, ros_publish consumes the output. The generic Rust Writer also
   supports PointCloud2. Unknown layouts fail validation.
+* ros_clone_frame(node, key) returns another owned frame after an explicit
+  deep copy. ros_cdr_size(node, key) encodes one Image as little-endian
+  CDR1 and returns its byte length. Both operations are opt-in.
 * ros_stat indices 0..11 report live frames, live bytes, accepted, released,
-  copies, copied bytes, evicted, refused, published, publish failures, invalid layouts and over-budget refusals. Sample reports accepted and refused counts.
+  copies, copied bytes, evicted, refused, published, publish failures, invalid layouts and over-budget refusals.
+  Indices 12 and 13 report explicit CDR encodes and their bytes. Sample reports accepted and refused counts.
   Use the inbox handle or 0 for writers. ros_meter(0) resets process-wide Rust
   counters. Indices 1..4 report allocations, allocations of at least 64 KiB,
   their bytes, and batch reads. Use an isolated process for measurements.

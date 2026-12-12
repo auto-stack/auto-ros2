@@ -1,0 +1,21 @@
+task Listener {
+    on {
+        n int -> { reply(n + 1) }
+    }
+}
+fn main() int {
+    let node = ros_open("inspector", "/lab")
+    let param = ros_integer(node, "gain", 3)
+    let v = ros_get(node, param)
+    let gain = ros_value(node, v)
+    print(gain.as(int))
+    let output = ros_publisher(node, "notice", 3, 1)
+    let matched = ros_ready(node, output, 3000).wait
+    if matched < 1 { return 2 }
+    let sent = ros_sample(node, output, 5, gain)
+    if sent != 0 { return 3 }
+    let tick = ros_timer(node, 300)
+    let done = ros_next(node, tick, 1000).wait
+    let closed = ros_close(node, 1000).wait
+    return closed
+}

@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.17)
+project(auto_lab LANGUAGES C)
+find_package(ament_cmake REQUIRED)
+find_package(lab_interfaces REQUIRED)
+include("$ENV{AUTO_ROS_SDK}/AutoRos2.cmake")
+auto_ros2_applications("${CMAKE_CURRENT_SOURCE_DIR}/src")
+install(DIRECTORY launch config DESTINATION share/${PROJECT_NAME})
+ament_package()

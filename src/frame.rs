@@ -52,6 +52,8 @@ pub enum Overflow {
 pub struct Metrics {
     pub accepted: AtomicUsize,
     pub released: AtomicUsize,
+    pub encodes: AtomicUsize,
+    pub encoded_bytes: AtomicUsize,
     pub copies: AtomicUsize,
     pub copied_bytes: AtomicUsize,
     pub evicted: AtomicUsize,
@@ -146,6 +148,10 @@ impl<M: Payload> Frame<M> {
         if !matches!(policy, Policy::CopyIfUnavailable) {
             return Err(Failure::BorrowOnly);
         }
+        self.independent(session)
+    }
+    pub fn independent(&self, session: &Session) -> Result<Self> {
+        self.0._hold.epoch.matches(session)?;
         let metrics = &self.0._hold.metrics;
         let hold = Hold::acquire(&session.epoch, self.size(), metrics)?;
         let data = self.0.data.clone();
@@ -375,5 +381,50 @@ mod tests {
         assert_eq!(m.publish_failed.load(Acquire), 1);
         assert_eq!(m.released.load(Acquire), 1);
         s.close(Duration::from_secs(1)).unwrap();
+    }
+}
+
+/// Explicit CDR1 little-endian export. Native forwarding never calls this.
+impl Frame<Image> {
+    pub fn image_cdr(&self, session: &Session) -> Result<Vec<u8>> {
+        self.0._hold.epoch.matches(session)?;
+        fn align(out: &mut Vec<u8>) {
+            out.resize((out.len() + 3) & !3, 0)
+        }
+        fn string(out: &mut Vec<u8>, text: &[u8]) {
+            out.extend_from_slice(&(text.len() as u32).to_le_bytes());
+            out.extend_from_slice(text);
+        }
+        let msg = &self.0.data;
+        let frame = msg.header.frame_id.to_cstr().to_bytes_with_nul();
+        let encoding = msg.encoding.to_cstr().to_bytes_with_nul();
+        if frame.len() > 65536 || encoding.len() > 65536 {
+            return Err(Failure::ResourceLimit);
+        }
+        let capacity = msg.data.len() + frame.len() + encoding.len() + 48;
+        if capacity > 64 << 20 {
+            return Err(Failure::ResourceLimit);
+        }
+        let mut out = Vec::with_capacity(capacity);
+        out.extend_from_slice(&[0, 1, 0, 0]);
+        out.extend_from_slice(&msg.header.stamp.sec.to_le_bytes());
+        out.extend_from_slice(&msg.header.stamp.nanosec.to_le_bytes());
+        string(&mut out, frame);
+        align(&mut out);
+        out.extend_from_slice(&msg.height.to_le_bytes());
+        out.extend_from_slice(&msg.width.to_le_bytes());
+        string(&mut out, encoding);
+        out.push(msg.is_bigendian);
+        align(&mut out);
+        out.extend_from_slice(&msg.step.to_le_bytes());
+        out.extend_from_slice(&(msg.data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&msg.data);
+        self.0._hold.metrics.encodes.fetch_add(1, Relaxed);
+        self.0
+            ._hold
+            .metrics
+            .encoded_bytes
+            .fetch_add(out.len(), Relaxed);
+        Ok(out)
     }
 }

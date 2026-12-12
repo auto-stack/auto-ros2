@@ -22,6 +22,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "ace-a2x-python"
+version = "0.1.0"
+dependencies = [
+ "ace-a2x-core",
+ "ace-core",
+ "ace-foreign-contract",
+]
+
+[[package]]
+name = "ace-a2x-rust"
+version = "0.1.0"
+dependencies = [
+ "ace-a2x-core",
+ "ace-core",
+ "ace-foreign-contract",
+]
+
+[[package]]
 name = "ace-a2x-store"
 version = "0.1.0"
 dependencies = [
@@ -143,6 +161,28 @@ version = "0.1.0"
 dependencies = [
  "ace-av-core",
  "ace-core",
+]
+
+[[package]]
+name = "ace-m2-build"
+version = "0.1.0"
+dependencies = [
+ "ace-a2x-c",
+ "ace-a2x-core",
+ "ace-a2x-python",
+ "ace-a2x-rust",
+ "ace-a2x-store",
+ "ace-abi",
+ "ace-artifacts",
+ "ace-av",
+ "ace-av-core",
+ "ace-core",
+ "ace-foreign-contract",
+ "ace-native",
+ "ace-source-cte",
+ "ace-source-query",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1212,12 +1252,15 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 name = "ros-host"
 version = "0.1.0"
 dependencies = [
+ "ace-a2x-core",
+ "ace-a2x-rust",
  "ace-abi",
  "ace-av",
  "ace-av-core",
  "ace-core",
  "ace-foreign-contract",
  "ace-lowering",
+ "ace-m2-build",
 ]
 
 [[package]]

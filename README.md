@@ -103,3 +103,56 @@ cd "$A/provider"
 
 The interop command assembles data.at from interfaces.at and fixtures/data.at.
 Pass ROS options after the source. See [runtime API](runtime.md).
+
+## Build, install and run an Auto package
+
+Continue from the runtime build. Use a fresh directory for each ROS overlay.
+The SDK builder needs the same rustc as the host. Prepare its dependencies
+before going offline. The installed application needs the matching ROS and
+project overlays, glibc, Python 3 with ament_index_python and ldd.
+Only trusted, locally built packages are supported. The manifest detects
+version drift and missing files. It does not authenticate the publisher.
+
+```bash
+export AUTO_ROS_SDK="$A/provider"
+python3 "$AUTO_ROS_SDK/application.py" verify "$AUTO_ROS_SDK"
+cp -r fixtures/auto_lab "$A/auto_lab"
+cp fixtures/{consumer,data}.at "$A/auto_lab/src/"
+colcon --log-base "$A/app-log" build --paths "$A/auto_lab" \
+  --build-base "$A/app-build" --install-base "$A/app-install" \
+  --cmake-args -DCMAKE_BUILD_TYPE=Debug
+source "$A/app-install/setup.bash"
+unset AUTO_ROS_SDK ROS_BINDINGS SCHEMA
+ros2 pkg executables auto_lab
+python3 tools/check-installed --domain 84
+```
+
+Use an isolated ROS domain. The checks need rclpy, rosbag2 with SQLite,
+RViz2 and Xvfb. The runner starts independent peers and checks the installed
+commands on both backends. Select one case with e.g. `--case matrix-av`.
+RViz checks the Image subscription in a private display. The peer compares
+fields and payload bytes independently. This check does not inspect pixels.
+
+To try the parameter sample manually, first run
+`ros2 topic echo /lab/readout lab_interfaces/msg/Sample` with the same
+environment in another terminal. The publisher waits up to three seconds
+for a match. Try either command below. The first sends offset 8, the second
+reads offset 11 from the installed YAML file.
+
+```bash
+ros2 run auto_lab inspect_av --ros-args -r notice:=readout -p gain:=8
+ros2 launch auto_lab inspect.launch.py backend:=a2r
+```
+
+For another package, adapt the package.xml and CMakeLists.txt in
+fixtures/auto_lab. Put one complete program per src/*.at file. The build
+prepends interfaces.at and installs two commands per program under
+lib/<package>. The AV host executes the combined source. A2R lowers it at
+build time and runs a native binary. Both load the same typed provider.
+The runtime, dependency hashes and per-application hashes live under
+share/<package>/auto. Use an isolated install prefix and rebuild after any
+source change. Regenerate the schema and SDK if the interface overlay,
+compiler, ACE revision or linked libraries change. Use a fresh install prefix
+when deleting or renaming programs. See [the supported operations](runtime.md)
+before adding a program. Generating a schema alone does not register new
+topic, service or action endpoints in this provider.

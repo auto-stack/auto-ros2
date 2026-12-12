@@ -1,0 +1,23 @@
+task Listener {
+    on {
+        n int -> { reply(n + 1) }
+    }
+}
+fn main() int {
+    let node = ros_open("relay", "/lab")
+    let inbox = ros_subscribe(node, "source", 1, 1)
+    let publisher = ros_publisher(node, "display", 1, 1)
+    let matched = ros_ready(node, publisher, 3500).wait
+    if matched < 1 { return 2 }
+    let packet = ros_receive(node, inbox, 4500).wait
+    let frame = view_at(packet, 0) + view_at(packet, 1) * 256 + view_at(packet, 2) * 65536 + view_at(packet, 3) * 16777216
+    let held = ros_retain(node, frame, 0)
+    view_close(packet)
+    print(ros_row_sum(node, held, 0, ""))
+    let sent = ros_forward(node, held, publisher)
+    let tick = ros_timer(node, 500)
+    let done = ros_next(node, tick, 1500).wait
+    let dropped = ros_release(node, held)
+    let closed = ros_close(node, 1000).wait
+    return sent
+}

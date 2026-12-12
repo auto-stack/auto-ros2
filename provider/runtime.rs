@@ -515,6 +515,8 @@ pub fn ros_stat(node: i32, key: i32, metric: i32) -> i32 {
             9 => &m.publish_failed,
             10 => &m.invalid_layout,
             11 => &m.over_budget,
+            12 => &m.encodes,
+            13 => &m.encoded_bytes,
             _ => return Err(Failure::Rejected),
         };
         i32::try_from(v.load(Acquire)).map_err(|_| Failure::ResourceLimit)
@@ -701,5 +703,23 @@ pub fn ros_mode(node: i32, key: i32) -> i32 {
             s.get::<Frame<PointCloud2>>(key)?.mode()
         };
         Ok((mode == Mode::Materialized) as i32)
+    }))
+}
+
+// auto-ffi fn ros_clone_frame symbol=ros2.clone_frame.v1 form=pure ret=i32
+pub fn ros_clone_frame(node: i32, key: i32) -> i32 {
+    code(with(node, |s| {
+        if let Ok(f) = s.get::<Frame<Image>>(key) {
+            s.put(f.independent(&s.session)?)
+        } else {
+            s.put(s.get::<Frame<PointCloud2>>(key)?.independent(&s.session)?)
+        }
+    }))
+}
+// auto-ffi fn ros_cdr_size symbol=ros2.cdr_size.v1 form=pure ret=i32
+pub fn ros_cdr_size(node: i32, key: i32) -> i32 {
+    code(with(node, |s| {
+        let bytes = s.get::<Frame<Image>>(key)?.image_cdr(&s.session)?;
+        Ok(std::hint::black_box(bytes).len() as i32)
     }))
 }

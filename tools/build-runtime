@@ -37,3 +37,6 @@ cargo build --offline --locked --manifest-path "$out/Cargo.toml"
 cp "$lib" "$out/"
 cp "$host" "$out/"
 cp "$(dirname "$ROS_BINDINGS")/interfaces.at" "$out/"
+
+PYTHONPATH="$sdk${PYTHONPATH:+:$PYTHONPATH}" python3 -m auto_ros2.application seal "$out" "$sdk" "$(dirname "$ROS_BINDINGS")"
+cp "$sdk/tools/AutoRos2.cmake" "$out/"

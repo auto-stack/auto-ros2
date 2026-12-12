@@ -1,0 +1,36 @@
+task Listener {
+    on {
+        n int -> { reply(n + 1) }
+    }
+}
+fn main() int {
+    let node = ros_open("lifecycle", "/lab")
+    let inbox = ros_subscribe(node, "jobs", 1, 1)
+    let sender = ros_publisher(node, "jobs", 1, 1)
+    let ready = ros_ready(node, sender, 2000).wait
+    let buffer = ros_image(node, 256, 256)
+    let filled = ros_fill(node, buffer, 15)
+    let sent = ros_publish(node, buffer, sender)
+    let packet = ros_receive(node, inbox, 2000).wait
+    let frame = view_at(packet, 0) + view_at(packet, 1) * 256 + view_at(packet, 2) * 65536 + view_at(packet, 3) * 16777216
+    let kept = ros_retain(node, frame, 0)
+    let client = ros_client(node, "job", 3)
+    let goal = ros_goal(node, client, 7, 2500).wait
+    let cancelled = ros_goal_event(node, goal, 2, 2000).wait
+    print(cancelled)
+    let terminal = ros_goal_event(node, goal, 3, 2000).wait
+    print(terminal)
+    print(ros_row_sum(node, kept, 1, ""))
+    print(ros_release(node, kept))
+    print(ros_stat(node, 0, 0))
+    let closed = ros_close(node, 1000).wait
+    print(closed)
+    view_close(packet)
+    let again = ros_close(node, 1000).wait
+    print(again)
+    let other = ros_open("lifecycle", "/lab")
+    print(ros_row_sum(other, frame, 1, ""))
+    print(ros_stat(other, 0, 0))
+    let end = ros_close(other, 1000).wait
+    return end
+}

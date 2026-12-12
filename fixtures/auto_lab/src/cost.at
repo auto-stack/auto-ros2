@@ -1,0 +1,38 @@
+task Listener {
+    on {
+        n int -> { reply(n + 1) }
+    }
+}
+fn main() int {
+    let node = ros_open("cost", "/lab")
+    let sub = ros_subscribe(node, "probe", 1, 1)
+    let out = ros_publisher(node, "probe", 1, 1)
+    let matched = ros_ready(node, out, 2000).wait
+    let buf = ros_image(node, 1024, 1024)
+    let wrote = ros_fill(node, buf, 17)
+    let sent = ros_publish(node, buf, out)
+    let packet = ros_receive(node, sub, 3000).wait
+    let frame = view_at(packet, 0) + view_at(packet, 1) * 256 + view_at(packet, 2) * 65536 + view_at(packet, 3) * 16777216
+    let owned = ros_retain(node, frame, 1)
+    view_close(packet)
+    let second = ros_retain(node, owned, 1)
+    print(ros_stat(node, sub, 4))
+    print(ros_stat(node, sub, 5))
+    print(ros_stat(node, sub, 12))
+    let clone = ros_clone_frame(node, second)
+    print(ros_stat(node, sub, 4))
+    print(ros_stat(node, sub, 5))
+    let reset = ros_meter(0)
+    print(ros_cdr_size(node, clone))
+    print(ros_stat(node, sub, 12))
+    print(ros_stat(node, sub, 13))
+    print(ros_meter(2))
+    print(ros_meter(3))
+    let first_drop = ros_release(node, owned)
+    let second_drop = ros_release(node, second)
+    let last_drop = ros_release(node, clone)
+    print(ros_stat(node, sub, 3))
+    print(ros_stat(node, 0, 0))
+    let closed = ros_close(node, 1000).wait
+    return closed
+}
