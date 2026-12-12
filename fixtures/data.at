@@ -1,0 +1,45 @@
+task Listener {
+    on {
+        n int -> { reply(n + 1) }
+    }
+}
+fn main() int {
+    let node = ros_open("auto_frames", "/lab")
+    let sub = ros_subscribe(node, "frames", 1, 1)
+    let pubid = ros_publisher(node, "frames", 1, 1)
+    let ack = ros_subscribe(node, "confirmed", 3, 1)
+    let echo = ros_publisher(node, "frames_echo", 1, 1)
+    let remote = ros_ready(node, echo, 3000).wait
+    let matched = ros_ready(node, pubid, 3000).wait
+    let reset = ros_meter(0)
+    let img = ros_image(node, 1024, 1024)
+    print(ros_fill(node, img, 7))
+    print(ros_publish(node, img, pubid))
+    print(ros_fill(node, img, 8))
+    let frame = ros_receive(node, sub, 3000).wait
+    let owner = ros_retain(node, frame, 0)
+    print(ros_meter(2))
+    print(ros_mode(node, owner))
+    let copy = ros_retain(node, frame, 1)
+    print(ros_mode(node, copy))
+    print(ros_retain(node, frame, 2))
+    let tick = ros_timer(node, 50)
+    let ticket = ros_borrow(node, frame)
+    let event = ros_next(node, tick, 1000).wait
+    print(ros_row_sum(node, ticket, 0, ""))
+    print(ros_row_sum(node, ros_borrow(node, owner), 0, ""))
+    print(ros_row_sum(node, ros_borrow(node, copy), 0, ""))
+    print(ros_forward(node, copy, echo))
+    let confirmation = ros_next(node, ack, 3000).wait
+    print(ros_value(node, confirmation).as(int))
+    print(ros_meter(4))
+    print(ros_stat(node, sub, 4))
+    print(ros_stat(node, sub, 5))
+    print(ros_release(node, frame))
+    print(ros_release(node, owner))
+    print(ros_release(node, copy))
+    print(ros_stat(node, node, 0))
+    let done = ros_close(node, 1000).wait
+    print(done)
+    return 0
+}

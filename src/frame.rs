@@ -1,0 +1,368 @@
+//! Bounded queues of owned RMW samples. No callback re-enters Auto.
+use crate::layout::{Owner, View};
+use crate::session::{Epoch, Failure, Output, Profile, Result, Session};
+use rclrs::MessageIDL;
+use ros_env::sensor_msgs::msg::rmw::{Image, PointCloud2};
+use std::collections::VecDeque;
+use std::sync::{
+    atomic::{AtomicU64, AtomicUsize, Ordering::*},
+    Arc, Mutex,
+};
+use std::time::{Duration, Instant};
+
+pub trait Payload: MessageIDL {
+    fn bytes(&self) -> &[u8];
+    fn checked(&self, id: Owner) -> Result<View<'_>>;
+}
+impl Payload for Image {
+    fn bytes(&self) -> &[u8] {
+        &self.data
+    }
+    fn checked(&self, id: Owner) -> Result<View<'_>> {
+        crate::native::image(id, self).map_err(|_| Failure::InvalidLayout)
+    }
+}
+impl Payload for PointCloud2 {
+    fn bytes(&self) -> &[u8] {
+        &self.data
+    }
+    fn checked(&self, id: Owner) -> Result<View<'_>> {
+        crate::native::cloud(id, self).map_err(|_| Failure::InvalidLayout)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Retained,
+    Materialized,
+}
+#[derive(Clone, Copy, Debug)]
+pub enum Policy {
+    Retain,
+    CopyIfUnavailable,
+    BorrowOnly,
+}
+#[derive(Clone, Copy, Debug)]
+pub enum Overflow {
+    Oldest,
+    Newest,
+}
+
+#[derive(Default)]
+pub struct Metrics {
+    pub accepted: AtomicUsize,
+    pub released: AtomicUsize,
+    pub copies: AtomicUsize,
+    pub copied_bytes: AtomicUsize,
+    pub evicted: AtomicUsize,
+    pub refused: AtomicUsize,
+    pub published: AtomicUsize,
+    pub publish_failed: AtomicUsize,
+}
+static NEXT: AtomicU64 = AtomicU64::new(1);
+
+struct Hold {
+    epoch: Arc<Epoch>,
+    size: usize,
+    metrics: Arc<Metrics>,
+}
+impl Hold {
+    fn acquire(epoch: &Arc<Epoch>, size: usize, metrics: &Arc<Metrics>) -> Result<Self> {
+        let mut live = epoch.resident.lock().unwrap();
+        epoch.check()?;
+        if live.0 >= 256 || size > (64 << 20) - live.1 {
+            return Err(Failure::ResourceLimit);
+        }
+        live.0 += 1;
+        live.1 += size;
+        metrics.accepted.fetch_add(1, Relaxed);
+        Ok(Self {
+            epoch: epoch.clone(),
+            size,
+            metrics: metrics.clone(),
+        })
+    }
+}
+impl Drop for Hold {
+    fn drop(&mut self) {
+        let mut live = self.epoch.resident.lock().unwrap();
+        live.0 -= 1;
+        live.1 -= self.size;
+        self.metrics.released.fetch_add(1, Release);
+    }
+}
+
+struct Storage<M> {
+    data: M,
+    id: Owner,
+    mode: Mode,
+    _hold: Hold,
+}
+pub struct Frame<M>(Arc<Storage<M>>);
+impl<M> Clone for Frame<M> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<M: Payload> Frame<M> {
+    pub fn id(&self) -> Owner {
+        self.0.id
+    }
+    pub fn mode(&self) -> Mode {
+        self.0.mode
+    }
+    pub fn size(&self) -> usize {
+        self.0._hold.size
+    }
+    pub fn read<R>(
+        &self,
+        session: &Session,
+        read: impl for<'a> FnOnce(View<'a>) -> R,
+    ) -> Result<R> {
+        self.0._hold.epoch.matches(session)?;
+        let view = self.0.data.checked(self.id())?;
+        Ok(read(view))
+    }
+    /// Reborrow on another worker after transferring a retained owner.
+    pub fn read_owned<R>(&self, read: impl for<'a> FnOnce(View<'a>) -> R) -> Result<R> {
+        self.0._hold.epoch.check()?;
+        Ok(read(self.0.data.checked(self.id())?))
+    }
+    pub fn forward(&self, session: &Session, out: &Output<M>) -> Result<()> {
+        self.0._hold.epoch.matches(session)?;
+        if out.generation() != session.generation() {
+            return Err(Failure::WrongSession);
+        }
+        out.forward(&self.0.data)
+    }
+    pub fn retain(&self, session: &Session, can_retain: bool, policy: Policy) -> Result<Self> {
+        self.0._hold.epoch.matches(session)?;
+        if can_retain || self.mode() == Mode::Materialized {
+            return Ok(self.clone());
+        }
+        if !matches!(policy, Policy::CopyIfUnavailable) {
+            return Err(Failure::BorrowOnly);
+        }
+        let metrics = &self.0._hold.metrics;
+        let hold = Hold::acquire(&session.epoch, self.size(), metrics)?;
+        let data = self.0.data.clone();
+        metrics.copies.fetch_add(1, Relaxed);
+        metrics.copied_bytes.fetch_add(self.size(), Relaxed);
+        Ok(Self(Arc::new(Storage {
+            data,
+            mode: Mode::Materialized,
+            _hold: hold,
+            id: Owner {
+                id: NEXT.fetch_add(1, Relaxed),
+                generation: session.generation(),
+            },
+        })))
+    }
+}
+
+struct Queue<M> {
+    frames: VecDeque<Frame<M>>,
+    bytes: usize,
+    limit: usize,
+    depth: usize,
+    overflow: Overflow,
+}
+impl<M: Payload> Queue<M> {
+    fn insert(&mut self, epoch: &Arc<Epoch>, metrics: &Arc<Metrics>, msg: M) -> Result<()> {
+        let size = msg.bytes().len();
+        let id = Owner {
+            id: NEXT.fetch_add(1, Relaxed),
+            generation: epoch.generation,
+        };
+        msg.checked(id)?;
+        if size > self.limit {
+            return Err(Failure::ResourceLimit);
+        }
+        while self.frames.len() >= self.depth || size > self.limit - self.bytes {
+            if matches!(self.overflow, Overflow::Newest) {
+                return Err(Failure::ResourceLimit);
+            }
+            self.pop();
+            metrics.evicted.fetch_add(1, Relaxed);
+        }
+        let hold = Hold::acquire(epoch, size, metrics)?;
+        self.frames.push_back(Frame(Arc::new(Storage {
+            data: msg,
+            id,
+            mode: Mode::Retained,
+            _hold: hold,
+        })));
+        self.bytes += size;
+        Ok(())
+    }
+    fn pop(&mut self) -> Option<Frame<M>> {
+        let f = self.frames.pop_front()?;
+        self.bytes -= f.size();
+        Some(f)
+    }
+}
+pub struct Inbox<M> {
+    epoch: Arc<Epoch>,
+    queue: Arc<Mutex<Queue<M>>>,
+    pub metrics: Arc<Metrics>,
+}
+impl<M: Payload> Inbox<M> {
+    pub fn take(&self) -> Result<Option<Frame<M>>> {
+        let mut q = self.queue.lock().unwrap();
+        self.epoch.check()?;
+        Ok(q.pop())
+    }
+    pub async fn receive(&self, budget: Duration) -> Result<Frame<M>> {
+        let start = Instant::now();
+        loop {
+            if let Some(frame) = self.take()? {
+                return Ok(frame);
+            }
+            if start.elapsed() >= budget {
+                return Err(Failure::DeadlineUnknown);
+            }
+            async_std::task::sleep(Duration::from_millis(2)).await;
+        }
+    }
+}
+
+impl Session {
+    pub fn inbox<M: Payload>(
+        &mut self,
+        topic: &str,
+        profile: Profile,
+        bytes: usize,
+        overflow: Overflow,
+    ) -> Result<Inbox<M>> {
+        if bytes == 0 || bytes > 64 << 20 {
+            return Err(Failure::ResourceLimit);
+        }
+        let queue = Arc::new(Mutex::new(Queue {
+            frames: VecDeque::new(),
+            bytes: 0,
+            limit: bytes,
+            depth: profile.depth as usize,
+            overflow,
+        }));
+        let metrics = Arc::new(Metrics::default());
+        let epoch = self.epoch.clone();
+        let q = queue.clone();
+        let m = metrics.clone();
+        self.subscribe::<M>(topic, profile, move |msg| {
+            if q.lock().unwrap().insert(&epoch, &m, msg).is_err() {
+                m.refused.fetch_add(1, Relaxed);
+            }
+        })?;
+        let q = queue.clone();
+        self.drains.push(Box::new(move || {
+            let pending = {
+                let mut state = q.lock().unwrap();
+                state.bytes = 0;
+                std::mem::take(&mut state.frames)
+            };
+            drop(pending);
+        }));
+        Ok(Inbox {
+            epoch: self.epoch.clone(),
+            queue,
+            metrics,
+        })
+    }
+}
+
+/// Owns the final RMW output. A failed preflight keeps the value. After
+/// handing it to publish, even a transport failure consumes it.
+pub struct Writer<M> {
+    value: Option<M>,
+    id: Owner,
+    hold: Option<Hold>,
+}
+impl<M: Payload> Writer<M> {
+    pub fn new(session: &Session, msg: M, metrics: &Arc<Metrics>) -> Result<Self> {
+        let id = Owner {
+            id: NEXT.fetch_add(1, Relaxed),
+            generation: session.generation(),
+        };
+        let hold = Hold::acquire(&session.epoch, msg.bytes().len(), metrics)?;
+        msg.checked(id)?;
+        Ok(Self {
+            value: Some(msg),
+            id,
+            hold: Some(hold),
+        })
+    }
+    pub fn write<R>(&mut self, mutate: impl for<'a> FnOnce(&'a mut [u8]) -> R) -> Result<R>
+    where
+        M: Writable,
+    {
+        self.hold
+            .as_ref()
+            .ok_or(Failure::Transferred)?
+            .epoch
+            .check()?;
+        Ok(mutate(
+            self.value.as_mut().ok_or(Failure::Transferred)?.bytes_mut(),
+        ))
+    }
+    pub fn publish(&mut self, out: &Output<M>) -> Result<()> {
+        let hold = self.hold.as_ref().ok_or(Failure::Transferred)?;
+        if self.id.generation != out.generation() {
+            return Err(Failure::WrongSession);
+        }
+        hold.epoch.check()?;
+        self.transfer(|msg| out.send(msg))
+    }
+    fn transfer(&mut self, send: impl FnOnce(M) -> Result<()>) -> Result<()> {
+        let hold = self.hold.as_ref().ok_or(Failure::Transferred)?;
+        let sent = send(self.value.take().ok_or(Failure::Transferred)?);
+        if sent.is_ok() {
+            hold.metrics.published.fetch_add(1, Relaxed);
+        } else {
+            hold.metrics.publish_failed.fetch_add(1, Relaxed);
+        }
+        self.hold.take();
+        sent
+    }
+}
+pub trait Writable: Payload {
+    fn bytes_mut(&mut self) -> &mut [u8];
+}
+impl Writable for Image {
+    fn bytes_mut(&mut self) -> &mut [u8] {
+        &mut self.data
+    }
+}
+impl Writable for PointCloud2 {
+    fn bytes_mut(&mut self) -> &mut [u8] {
+        &mut self.data
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn transport_error_consumes_exactly_once() {
+        let mut s = Session::open("failure", "/lab", vec![]).unwrap();
+        let m = Arc::new(Metrics::default());
+        let mut output = Writer::new(
+            &s,
+            Image {
+                encoding: "mono8".into(),
+                ..Default::default()
+            },
+            &m,
+        )
+        .unwrap();
+        assert_eq!(
+            output.transfer(|_| Err(Failure::Disconnected)),
+            Err(Failure::Disconnected)
+        );
+        assert_eq!(output.write(|_| ()), Err(Failure::Transferred));
+        assert_eq!(output.transfer(|_| Ok(())), Err(Failure::Transferred));
+        assert_eq!(m.publish_failed.load(Acquire), 1);
+        assert_eq!(m.released.load(Acquire), 1);
+        s.close(Duration::from_secs(1)).unwrap();
+    }
+}

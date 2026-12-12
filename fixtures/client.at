@@ -1,0 +1,22 @@
+task Listener {
+    on {
+        n int -> { reply(n + 1) }
+    }
+}
+fn main() int {
+    let node = ros_open("auto_client", "/lab")
+    let gain = ros_integer(node, "gain", 2)
+    let value = ros_get(node, gain)
+    print(ros_value(node, value).as(int))
+    let client = ros_client(node, "add", 2)
+    let request = Ros_example_interfaces_srv_AddTwoInts_Request(2147483648i64, 1i64)
+    let args = ros_pair(node, request.a, request.b)
+    let sum = ros_call(node, client, args, 3000).wait
+    print(ros_value(node, sum) == 2147483649i64)
+    let tick = ros_timer(node, 40)
+    let event = ros_next(node, tick, 1000).wait
+    print(ros_value(node, event).as(int))
+    let done = ros_close(node, 1000).wait
+    print(done)
+    return 0
+}

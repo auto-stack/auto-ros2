@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Compile as metadata only, in the explicit preparation phase.
+set -euo pipefail
+dir=${CARGO_TARGET_DIR:?}/debug/deps
+check(){
+  local pattern=$1 body=$2
+  local source="use auto_ros2::frame::Frame; use ros_env::sensor_msgs::msg::rmw::Image;
+    fn verify(f: &Frame<Image>) { $body }"
+  if out=$(rustc - --edition=2021 --crate-type=lib --emit=metadata --out-dir "$TMPDIR" \
+      -L dependency="$dir" --extern auto_ros2="$CARGO_TARGET_DIR/debug/libauto_ros2.rlib" \
+      --extern ros_env="$(ls "$dir"/libros_env-*.rlib)" <<< "$source" 2>&1); then
+    [[ "$pattern" = pass ]] || exit 1
+  else
+    grep -Eq "$pattern" <<<"$out" || { echo "$out"; exit 1; }
+  fi
+}
+check pass 'f.read_owned(|v| v.row(f.id(),0).unwrap()[0]).unwrap();'
+check 'lifetime may not live long enough' 'let _ = f.read_owned(|v| v);'
+check 'lifetime may not live long enough|E0515' 'let _ = f.read_owned(|v| v.row(f.id(),0).unwrap());'
+check 'E0521' 'let mut queue=Vec::new(); let _=f.read_owned(|v|queue.push(v));'
+check 'E0521' 'let _=f.read_owned(|v|std::thread::spawn(move||v.shape()));'
+check 'lifetime may not live long enough' 'let _=f.read_owned(|v|async move { std::future::pending::<()>().await; v.shape() });'
+check 'E0594' 'let _=f.read_owned(|v|v.row(f.id(),0).unwrap()[0]=0);'
+echo "borrow checks passed (one allowed, six rejected)"

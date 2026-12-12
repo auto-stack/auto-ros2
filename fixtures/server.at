@@ -1,0 +1,25 @@
+task Listener {
+    on {
+        n int -> { reply(n + 1) }
+    }
+}
+fn main() int {
+    let node = ros_open("auto_server", "/lab")
+    let svc = ros_server(node, "sum", 2)
+    let action = ros_server(node, "measure", 3)
+    let request = ros_request(node, svc, 4000).wait
+    let a = ros_argument(node, request, 0)
+    let b = ros_argument(node, request, 1)
+    print(ros_answer(node, request, 3, a + b))
+    let goal = ros_request(node, action, 4000).wait
+    let count = ros_argument(node, goal, 0)
+    print(ros_answer(node, goal, 1, 0i64))
+    let clock = ros_timer(node, 150)
+    let before = ros_next(node, clock, 1000).wait
+    print(ros_answer(node, goal, 2, count))
+    print(ros_answer(node, goal, 3, count + 1i64))
+    let after = ros_next(node, clock, 1000).wait
+    let done = ros_close(node, 1000).wait
+    print(done)
+    return 0
+}

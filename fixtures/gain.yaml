@@ -1,0 +1,3 @@
+/lab/settings:
+  ros__parameters:
+    gain: 7

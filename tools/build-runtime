@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Prebuild once per ROS overlay, schema and ACE revision. No compilation at dispatch.
+set -euo pipefail
+sdk=$(cd "$(dirname "$0")/.." && pwd)
+: "${ROS_BINDINGS:?provide the generated bindings.rs}"
+: "${CARGO_TARGET_DIR:?provide an absolute target directory}"
+out=${1:?provide an absolute output directory}
+[[ $out = /* && $CARGO_TARGET_DIR = /* && $ROS_BINDINGS = /* ]]
+mkdir -p "$out/src"
+cargo build --locked --offline --manifest-path "$sdk/tools/host/Cargo.toml"
+host=$CARGO_TARGET_DIR/debug/ros-host
+rustc -Vv >"$out/rustc-id"
+cp "$sdk/provider/runtime.rs" "$out/provider.rs"
+cp "$sdk/provider/meter.rs" "$sdk/provider/server.rs" "$out/src/"
+lib=$CARGO_TARGET_DIR/debug/libauto_ros_provider.so
+"$host" shim "$out/provider.rs" "$(cat "$out/rustc-id")" "$lib" "$out/src/lib.rs"
+cat >"$out/Cargo.toml" <<EOF
+[package]
+name = "auto-ros-provider"
+version = "0.1.0"
+edition = "2021"
+publish = false
+[lib]
+crate-type = ["cdylib"]
+[profile.dev]
+debug = 0
+[dependencies]
+auto-ros2 = { path = "$sdk" }
+rclrs = "=0.8.0"
+ros-env = "=0.3.0"
+async-std = "=1.13.2"
+EOF
+# Keep the DSO mapped while the process-wide async runtime exits.
+echo 'fn main(){println!("cargo:rustc-link-arg=-Wl,-z,nodelete");}' >"$out/build.rs"
+cp "$sdk/provider/Cargo.lock" "$out/Cargo.lock"
+cargo build --offline --locked --manifest-path "$out/Cargo.toml"
+cp "$lib" "$out/"
+cp "$host" "$out/"
+cp "$(dirname "$ROS_BINDINGS")/interfaces.at" "$out/"

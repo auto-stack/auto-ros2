@@ -9,3 +9,5 @@ debug = 0
 
 [dependencies]
 ros-env = "=0.3.0"
+rclrs = "=0.8.0"
+async-std = "=1.13.2"

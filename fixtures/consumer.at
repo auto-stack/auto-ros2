@@ -1,0 +1,34 @@
+task Listener {
+    on {
+        n int -> { reply(n + 1) }
+    }
+}
+fn main() int {
+    let node = ros_open("auto_consumer", "/lab")
+    let sub = ros_subscribe(node, "sample", 3, 1)
+    let out = ros_publisher(node, "sample", 3, 1)
+    let matched = ros_ready(node, out, 3000).wait
+    let gain = ros_integer(node, "gain", 2)
+    let p = ros_get(node, gain)
+    let offset = ros_value(node, p)
+    print(ros_sample(node, out, 4, offset))
+    let msg = ros_next(node, sub, 3000).wait
+    print(ros_value(node, msg).as(int))
+    let rpc = ros_client(node, "scale", 1)
+    let request = Ros_lab_interfaces_srv_Scale_Request(offset)
+    let input = ros_pair(node, request.input, 0i64)
+    let response = ros_call(node, rpc, input, 3000).wait
+    print(ros_value(node, response).as(int))
+    let client = ros_client(node, "measure", 3)
+    let goal = ros_goal(node, client, 7, 3000).wait
+    let feedback = ros_goal_event(node, goal, 1, 3000).wait
+    print(ros_value(node, feedback).as(int))
+    let status = ros_goal_event(node, goal, 3, 3000).wait
+    print(status)
+    let result = ros_goal_event(node, goal, 4, 3000).wait
+    print(ros_value(node, result).as(int))
+    let done = ros_close(node, 1000).wait
+    print(done)
+    print(ros_get(node, gain))
+    return 0
+}

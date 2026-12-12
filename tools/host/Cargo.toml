@@ -1,0 +1,15 @@
+[package]
+name = "ros-host"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+ace-core = { path = "../../../auto-lang/crates/core" }
+ace-abi = { path = "../../../auto-lang/crates/abi" }
+ace-av = { path = "../../../auto-lang/crates/av" }
+ace-av-core = { path = "../../../auto-lang/crates/av-core" }
+ace-foreign-contract = { path = "../../../auto-lang/crates/foreign-contract" }
+ace-lowering = { path = "../../../auto-lang/crates/lowering" }
+[profile.dev]
+debug = 0

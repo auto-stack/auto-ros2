@@ -76,3 +76,30 @@ cargo test --locked --test layout --no-run
 
 Run the printed layout test executable and `python3 tools/check_interfaces.py`
 in this same environment. Rebuild after changing the overlay or sources.
+
+## Runtime
+
+Use the same overlay and variables as above, with a sibling auto-lang checkout
+and a populated offline Cargo cache. Keep this integration on isolated loopback.
+
+```bash
+export ROS_LOCALHOST_ONLY=1 ROS_DOMAIN_ID=79 RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+export ROS_LOG_DIR="$A/log"
+bash tools/build-runtime "$A/provider"
+cargo test --locked --offline --lib --test runtime --test layout --no-run
+```
+
+Run the listed binaries in separate processes per test with `--exact NAME`.
+Run `python3 tests/interop.py "$A/provider" CASE` for each of
+`client`, `server`, `parameters`, `consumer`, `data`. These use real
+rclcpp or rclpy peers or a local typed loopback. Only the ACE scheduler
+executes the Auto source. The generated schema and provider must be built
+together. Start with the ordinary source in fixtures. The equivalent AV call is
+
+```bash
+cd "$A/provider"
+./ros-host av provider.rs "$(cat rustc-id)" "$PWD/libauto_ros_provider.so" data.at
+```
+
+The interop command assembles data.at from interfaces.at and fixtures/data.at.
+Pass ROS options after the source. See [runtime API](runtime.md).
