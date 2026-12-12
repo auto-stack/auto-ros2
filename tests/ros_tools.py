@@ -43,8 +43,15 @@ def run(node, backend, mode, root):
         tool = ["xvfb-run", "-a", "-s", "-screen 0 800x600x24", "rviz2", "-d", display]
         match = "rviz"
     with process(tool) as peer:
+        # Bring up the external subscriber before starting the relay's own
+        # bounded discovery interval. The test still has its 10 s outer cap.
+        def ready():
+            assert peer.poll() is None, f"{mode} exited before discovery"
+            return connected(match)
+
+        until(ready)
         with process(cmd) as child:
-            until(lambda: source.get_subscription_count() > 0 and connected(match))
+            until(lambda: source.get_subscription_count() > 0 and ready())
             time.sleep(.15)
             source.publish(image)
             receive()
