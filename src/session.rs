@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 pub type Result<T> = std::result::Result<T, Failure>;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
     Closed,
     WrongSession,

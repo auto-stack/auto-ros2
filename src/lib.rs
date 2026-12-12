@@ -3,4 +3,5 @@ pub mod frame;
 pub mod layout;
 #[cfg(feature = "sensors")]
 pub mod native;
+pub mod service;
 pub mod session;

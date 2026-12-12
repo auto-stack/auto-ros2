@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+out=${SERVICE_CONTROLS:?}
+mkdir -p "$out"
+cargo build --locked --offline --no-default-features --example service_capacity
+cp "$CARGO_TARGET_DIR/debug/examples/service_capacity" "$out/capacity"
+sha256sum Cargo.toml Cargo.lock src/*.rs examples/service_capacity.rs "$out/capacity" > "$out/capacity.sha256"

@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""Run prepared typed service cases. No compilation during checks."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+SDK = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(SDK), str(SDK / "tests")]
+
+
+def main():
+    started = time.monotonic()
+    from typed_services import capacity
+    cases = {"V-01": capacity}
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--case", choices=cases)
+    arg = parser.parse_args()
+    if not __debug__ or os.environ.get("ROS_LOCALHOST_ONLY") != "1":
+        sys.exit("requires assertions and isolated loopback")
+    if arg.case:
+        cases = {arg.case: cases[arg.case]}
+    print(f"select={len(cases)} discovery={time.monotonic()-started:.6f}", flush=True)
+    def run(label):
+        # Independent processes keep rclpy contexts and graph names isolated.
+        subprocess.run([sys.executable, __file__, "--case", label], timeout=10, check=True)
+
+    if not arg.case:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(run, cases))
+        elapsed = time.monotonic() - started
+        assert elapsed <= 10, elapsed
+        print(f"passed={len(cases)} total={elapsed:.6f}")
+        return
+    for label, test in cases.items():
+        before = time.monotonic()
+        try:
+            test()
+        finally:
+            elapsed = time.monotonic() - before
+            print(f"{label} including cleanup={elapsed:.6f}", flush=True)
+        assert elapsed <= 10, label
+    print(f"passed={len(cases)} total={time.monotonic()-started:.6f}")
+
+
+if __name__ == "__main__":
+    main()
