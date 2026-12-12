@@ -15,7 +15,13 @@ from . import schema as model
 SDK = Path(__file__).resolve().parents[1]
 ROLES = {"msg": ("publisher", "subscription"),
          "srv": ("client", "server"), "action": ("client", "server")}
-RESERVED = set("fn type task use for in if else return let var int bool Str main".split())
+# ACE source/lexer.rs: RESERVED_KEYWORDS and keyword_of, plus SDK names.
+RESERVED = set("""
+    alias as await catch const copy dep enum ext go has hold impl in is link mod move nil
+    null outlet pac reply routes shared spawn spec super super2 super3 super4 tag take task
+    to try union use view with yield fn let var if else while loop break continue return
+    true false for int i32 bool type static mut Str main
+""".split())
 MANIFEST = "ros2.bindings.json"
 LOCK = "ros2.bindings.lock"
 ABI = "ros2-humble.v2"
@@ -38,7 +44,7 @@ def fields(obj, path, allowed):
     return result
 
 
-def selection(project):
+def selection(project, locations=None):
     raw = json.loads(model.read(project / MANIFEST), object_pairs_hook=Pairs)
     cfg = fields(raw, "$", {"version", "interfaces"})
     if type(cfg.get("version")) is not int or cfg["version"] != 1:
@@ -64,7 +70,7 @@ def selection(project):
         alias = item.get("as", model.auto_name(key))
         if (not isinstance(alias, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", alias)
                 or alias in RESERVED or alias.startswith(("ros_", "ace_"))):
-            raise ValueError(f"{loc}.as: invalid or reserved name {alias}")
+            raise ValueError(f"$.interfaces[{index}].as {key}: invalid or reserved name {alias}")
         roles = item.get("roles")
         if (type(roles) is not list or not roles or any(r not in ROLES[kind] for r in roles)
                 or len(set(roles)) != len(roles)):
@@ -74,6 +80,8 @@ def selection(project):
             if name in names:
                 raise ValueError(f"{loc}: conflicting name {name} with {names[name]}")
             names[name] = loc
+        if locations is not None:
+            locations[key] = f"$.interfaces[{index}].as"
         roots[key] = {"type": key, "as": alias, "roles": sorted(roles)}
     return [roots[key] for key in sorted(roots)]
 
@@ -106,7 +114,8 @@ def native_inputs(records):
 
 
 def describe(project):
-    roots = selection(project)
+    locations = {}
+    roots = selection(project, locations)
     records = model.resolve([r["type"] for r in roots])
     declared = {}
     for key, record in records.items():
@@ -119,7 +128,7 @@ def describe(project):
         key, alias = root["type"], root["as"]
         for name in [alias] + [f"{alias}_{r}{s}" for r in root["roles"] for s in ("", "_Endpoint")]:
             if name in names and name != model.auto_name(key):
-                raise ValueError(f"{key}: {name} conflicts with {declared.get(name, 'SDK')}")
+                raise ValueError(f"{locations[key]} {key}: {name} conflicts with {declared.get(name, 'SDK')}")
     native = native_inputs(records)
     deps = {k: v["identity"] for k, v in records.items()}
     selected = {k.split("/")[0] for k in deps}

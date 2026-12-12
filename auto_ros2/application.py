@@ -271,6 +271,67 @@ def publish(base, dest, package):
         base.rename(dest)
 
 
+def managed_commands(root):
+    names = json.loads((root / "apps.json").read_bytes())["applications"]
+    if not names or any(not re.fullmatch("[a-z][a-z0-9_]*", n) for n in names):
+        raise ValueError("invalid-installed-manifest")
+    return {f"{name}_{backend}" for name in names for backend in ("av", "a2r")}
+
+
+def install(bundle, prefix, package):
+    """Commit the runtime and its launchers together. Preserve ament and other tools."""
+    if not re.fullmatch("[a-z][a-z0-9_]*", package):
+        raise ValueError("invalid-package-name")
+    runtime = Path("share") / package / "auto"
+    scripts = Path("lib") / package
+    for relative in (Path("share"), runtime.parent, runtime, Path("lib"), scripts):
+        if (prefix / relative).is_symlink():
+            raise ValueError(f"unmanaged-destination: {relative}")
+    old = managed_commands(prefix / runtime) if (prefix / runtime).exists() else set()
+    new = managed_commands(bundle / runtime)
+    for name in old | new:
+        path = prefix / scripts / name
+        if path.is_symlink() or (path.exists() and (name not in old or not path.is_file())):
+            raise ValueError(f"unmanaged-destination: {name}")
+    prefix.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix=".auto-install-", dir=prefix))
+    stage, backup = work / "stage", work / "previous"
+    moved, placed = [], []
+    cleanup = True
+    try:
+        shutil.copytree(bundle / runtime, stage / runtime)
+        verify(stage / runtime)
+        (stage / scripts).mkdir(parents=True)
+        for name in new:
+            shutil.copy2(bundle / scripts / name, stage / scripts / name)
+        # Stage on the destination volume. Nothing above changes the old package.
+        try:
+            for rel in [runtime] + [scripts / n for n in sorted(old | new)]:
+                live = prefix / rel
+                live.parent.mkdir(parents=True, exist_ok=True)
+                if live.exists():
+                    (backup / rel).parent.mkdir(parents=True, exist_ok=True)
+                    live.rename(backup / rel)
+                    moved.append(rel)
+                if (stage / rel).exists():
+                    (stage / rel).rename(live)
+                    placed.append(rel)
+        except BaseException:
+            cleanup = False
+            try:
+                for rel in reversed(placed):
+                    (prefix / rel).rename(stage / rel)
+                for rel in reversed(moved):
+                    (backup / rel).rename(prefix / rel)
+            except OSError as error:
+                raise OSError(f"rollback-incomplete: retained {work}") from error
+            cleanup = True
+            raise
+    finally:
+        if cleanup:
+            shutil.rmtree(work)
+
+
 def run(root, name, backend, args):
     manifest = json.loads((root / "apps.json").read_bytes())
     verify(root)
@@ -296,13 +357,16 @@ def main():
     if sys.argv[1:2] == ["run"] and len(sys.argv) >= 4:
         return run(Path(__file__).resolve().parent, sys.argv[2], sys.argv[3], sys.argv[4:])
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["seal", "build", "verify"])
+    parser.add_argument("command", choices=["seal", "build", "verify", "install"])
     parser.add_argument("root", type=Path)
     parser.add_argument("params", type=Path, nargs="*")
     par = parser.parse_args()
     root = par.root.resolve()
     if par.command == "seal":
         seal(par.params[0], root, par.params[1])
+    elif par.command == "install":
+        prefix, package = par.params
+        install(root, prefix.absolute(), str(package))
     elif par.command == "build":
         src, dest, package = par.params
         build(root, src.resolve(), dest.absolute(), str(package))

@@ -55,6 +55,13 @@ def selection(base):
                                                 for r in entries[::-1]], version=1), indent=4))
     assert ep.describe(base)[0] == lock
     single = entries[-1]
+    for alias in ("if", "break", "true", "false", "enum", "impl", "is", "as", "reply"):
+        project(base, [{**single, "as": alias}])
+        message = reject("reserved name", ep.selection, base)
+        assert "$.interfaces[0].as" in message and TWIST in message
+    project(base, [{**single, "as": "RosI16"}])
+    message = reject("conflicts with SDK", ep.describe, base)
+    assert "$.interfaces[0].as" in message and TWIST in message
     for bad, reason in [
         ({"roles": []}, "roles"), ({"roles": ["server"]}, "roles"),
         ({"roles": ["publisher"] * 2}, "roles"), ({"special": True}, "unknown field"),
@@ -252,6 +259,31 @@ def admission(base):
             raise AssertionError("publish injection did not fire")
     assert sorted(p.name for p in stage.iterdir()) == ["candidate"]
     assert old == hashes()
+    # Exercise the same install entrypoint as cmake_install.cmake. Use the
+    # second, valid provider so a partially installed update is observable.
+    candidate = Path(os.environ["OTHER_INSTALL"])
+    unrelated = prefix / "lib" / PACKAGE / "unrelated"
+    unrelated.write_text("preserve")
+    before = hashes()
+    target = prefix / "lib" / PACKAGE / "first_av"
+    hit = []
+
+    def fail_install(path, dest):
+        if dest == target and "stage" in path.parts:
+            assert app.sha(root / app.LIB) == app.sha(other / app.LIB)
+            hit.append(dest)
+            raise OSError("install-injected")
+        return rename(path, dest)
+
+    with mock.patch.object(Path, "rename", fail_install):
+        try:
+            app.install(candidate, prefix, PACKAGE)
+        except OSError as error:
+            assert str(error) == "install-injected"
+        else:
+            raise AssertionError("install accepted interrupted publication")
+    assert hit == [target] and hashes() == before
+    assert not list(prefix.glob(".auto-install-*"))
     restored = command(prefix, "first", "av")
     try:
         assert restored.wait(timeout=3) == 0
@@ -260,6 +292,17 @@ def admission(base):
             import signal
             os.killpg(restored.pid, signal.SIGKILL)
             restored.wait()
+    # A previously managed command can disappear without touching other tools.
+    manifest = json.loads((root / "apps.json").read_bytes())
+    manifest["applications"]["retired"] = manifest["applications"]["first"]
+    (root / "apps.json").write_text(json.dumps(manifest))
+    retired = [unrelated.parent / ("retired_" + b) for b in ("av", "a2r")]
+    for old_launcher in retired:
+        old_launcher.write_text("retired")
+    app.install(candidate, prefix, PACKAGE)
+    assert app.sha(root / app.LIB) == app.sha(other / app.LIB)
+    assert unrelated.read_text() == "preserve" and not any(p.exists() for p in retired)
+    assert not list(prefix.glob(".auto-install-*"))
 
 
 def main():

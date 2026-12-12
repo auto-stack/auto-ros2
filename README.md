@@ -210,8 +210,11 @@ key must be positive. The example checks actual ROS discovery before closing.
 Data transfer, service/action operations and view fields are not yet available
 through this new path. Existing `auto_lab` programs retain the v1 API.
 Run installed packages with the same ROS dependencies. A compiler and SDK
-sources are not needed at runtime. Keep separate install prefixes for
-different projects and clean the prefix when removing applications.
+sources are not needed at runtime. The CMake installer stages the runtime and managed launchers in the
+destination prefix. A failed update restores the previous managed files.
+A recovery failure reports the retained backup path. Unrelated tools in the
+package's lib directory remain untouched. Serialize installation per prefix.
+This guarantee excludes power loss and other packages' install rules.
 
 For the prepared `python3 tools/check-project-bindings` suite, build another
 copy with both publisher and subscription selected, initialized separately.

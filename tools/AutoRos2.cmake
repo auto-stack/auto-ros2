@@ -21,5 +21,29 @@ function(auto_ros2_applications source_dir)
   else()
     message(FATAL_ERROR "expected source_dir [BINDINGS ros2.bindings.json]")
   endif()
-  install(DIRECTORY "${bundle}/" DESTINATION . USE_SOURCE_PERMISSIONS)
+  # Publish the managed runtime after the package's ordinary install rules.
+  string(CONFIGURE [=[
+    execute_process(
+      COMMAND "@Python3_EXECUTABLE@" -B "@bundle@/share/@PROJECT_NAME@/auto/application.py"
+              install "@bundle@" "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}" "@PROJECT_NAME@"
+      RESULT_VARIABLE status)
+    if(NOT status STREQUAL "0")
+      message(FATAL_ERROR "Auto ROS package publication failed: ${status}")
+    endif()
+    file(GLOB_RECURSE auto_files RELATIVE "@bundle@" "@bundle@/*")
+    foreach(file IN LISTS auto_files)
+      list(APPEND CMAKE_INSTALL_MANIFEST_FILES "${CMAKE_INSTALL_PREFIX}/${file}")
+    endforeach()
+  ]=] install_code @ONLY)
+  if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.19)
+    set_property(DIRECTORY PROPERTY AUTO_ROS_INSTALL "${install_code}")
+    cmake_language(DEFER CALL _auto_ros2_publish)
+  else()
+    install(CODE "${install_code}")
+  endif()
+endfunction()
+
+function(_auto_ros2_publish)
+  get_property(code DIRECTORY PROPERTY AUTO_ROS_INSTALL)
+  install(CODE "${code}")
 endfunction()
