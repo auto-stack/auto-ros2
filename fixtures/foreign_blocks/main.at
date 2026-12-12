@@ -1,0 +1,47 @@
+task Listener {
+    on {
+        n int -> { reply(n + 1) }
+    }
+}
+fn sample(i int) int {
+    if i == 0 { return -2147483647 - 1 }
+    if i == 1 { return 2147483647 }
+    return 0 - i
+}
+fn check_block(count int, calls int) int {
+    var values = List<int>.new()
+    var output = List<int>.new()
+    var i = 0
+    for (i < count) {
+        values.push(sample(i))
+        output.push(42)
+        i = i + 1
+    }
+    let bad = round_trip(values, output.mut, 1).?(-1)
+    if bad != -1 { return 1 }
+    if balance(calls - 1) != 0 { return 2 }
+    i = 0
+    for (i < count) {
+        if output.get(i) != 42 { return 3 }
+        i = i + 1
+    }
+    let copied = round_trip(values, output.mut, 0).?(-1)
+    if copied != count { return 4 }
+    let tick = suspend_once(copied).wait
+    if tick != count { return 5 }
+    i = 0
+    for (i < count) {
+        if output.get(i) != sample(i) { return 6 }
+        i = i + 1
+    }
+    return balance(calls)
+}
+fn main() int {
+    let empty = check_block(0, 2)
+    if empty != 0 { return 10 + empty }
+    let single = check_block(1, 4)
+    if single != 0 { return 20 + single }
+    let many = check_block(1024, 6)
+    if many != 0 { return 30 + many }
+    return 0
+}

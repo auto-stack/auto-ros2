@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Compile the ROS-free typed slice control separately from the test run.
+set -euo pipefail
+out=${BLOCK_PROBE:?}
+[[ $out = /* ]]
+mkdir -p "$out"
+cp fixtures/foreign_blocks/* "$out/"
+cp "${CARGO_TARGET_DIR:?}/debug/ros-host" "$out/"
+cd "$out"
+rustc -Vv > rustc-id
+run() {
+  ./ros-host "$1" provider.rs "$(cat rustc-id)" "$out/libauto_ros_provider.so" "$2" "${@:3}"
+}
+run shim shim.rs
+rustc --edition=2021 --crate-type cdylib shim.rs -o libauto_ros_provider.so
+run a2r main.at generated
+rustc --edition=2021 generated/main.rs -L "native=$out" -l dylib=auto_ros_provider -C 'link-arg=-Wl,-rpath,$ORIGIN' -o blocks
+sha256sum provider.rs main.at ros-host rustc-id libauto_ros_provider.so blocks > inputs.sha256
