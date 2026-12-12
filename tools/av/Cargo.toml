@@ -1,0 +1,12 @@
+[package]
+name = "ros-schema-av"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+ace-core = { path = "../../../auto-lang/crates/core" }
+ace-av-core = { path = "../../../auto-lang/crates/av-core" }
+ace-lowering = { path = "../../../auto-lang/crates/lowering" }
+[profile.dev]
+debug = 0
