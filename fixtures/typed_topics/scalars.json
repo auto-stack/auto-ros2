@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "interfaces": [
+    {
+      "type": "rcl_interfaces/msg/SetParametersResult",
+      "as": "Answer",
+      "roles": [
+        "publisher",
+        "subscription"
+      ]
+    },
+    {
+      "type": "std_msgs/msg/UInt64",
+      "as": "Wide",
+      "roles": [
+        "publisher",
+        "subscription"
+      ]
+    },
+    {
+      "type": "std_msgs/msg/Int16",
+      "as": "Signed",
+      "roles": [
+        "publisher",
+        "subscription"
+      ]
+    }
+  ]
+}

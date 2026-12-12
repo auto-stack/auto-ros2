@@ -79,17 +79,16 @@ mod typed {
     }
 
     pub(super) fn text_check(bytes: &[u8], max: usize, path: &str) -> Result<()> {
-        let error = if bytes.len() > max {
-            Failure::ResourceLimit
-        } else if bytes.contains(&0) || std::str::from_utf8(bytes).is_err() {
-            Failure::InvalidLayout
+        let (error, reason) = if bytes.len() > max {
+            (Failure::ResourceLimit, "too long")
+        } else if bytes.contains(&0) {
+            (Failure::InvalidLayout, "embedded NUL")
+        } else if std::str::from_utf8(bytes).is_err() {
+            (Failure::InvalidLayout, "invalid UTF-8")
         } else {
             return Ok(());
         };
-        eprintln!(
-            "{path}: invalid UTF-8, NUL or length ({} bytes, maximum {max})",
-            bytes.len()
-        );
+        eprintln!("{path}: {reason} ({} bytes, maximum {max})", bytes.len());
         Err(error)
     }
     // Raw RMW strings expose the length (including interior NULs). Do not

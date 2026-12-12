@@ -1,0 +1,38 @@
+task Listener {
+    on {
+        n int -> { reply(n + 1) }
+    }
+}
+fn main() int {
+    let node = ros_open("scalar_node", "/mixed")
+    let input = Answer_subscription(node, "answer", 1)
+    let output = Answer_publisher(node, "answer", 1)
+    if Answer_wait_match(output, 1500) < 1 { return 1 }
+    let msg = Ros_rcl_interfaces_msg_SetParametersResult(true, "通过")
+    if Answer_publish(output, msg) != 0 { return 2 }
+    let ack = Answer_receive(input, 1000)
+    if ack.status != 0 { return 3 }
+    if ack.value.successful == false { return 4 }
+    if ack.value.reason.len_bytes() != 6 { return 5 }
+
+    let wide_in = Wide_subscription(node, "wide", 1)
+    let wide_out = Wide_publisher(node, "wide", 1)
+    if Wide_wait_match(wide_out, 1500) < 1 { return 6 }
+    let value = 18446744073709551615u64
+    if Wide_publish(wide_out, Ros_std_msgs_msg_UInt64(value)) != 0 { return 7 }
+    let wide = Wide_receive(wide_in, 1000)
+    if wide.status != 0 { return 8 }
+    if wide.value.data != value { return 9 }
+
+    let signed_in = Signed_subscription(node, "signed", 1)
+    let signed_out = Signed_publisher(node, "signed", 1)
+    if Signed_wait_match(signed_out, 1500) < 1 { return 10 }
+    let part = RosI16(255u8, -1i8)
+    if Signed_publish(signed_out, Ros_std_msgs_msg_Int16(part)) != 0 { return 11 }
+    let signed = Signed_receive(signed_in, 1000)
+    if signed.status != 0 { return 12 }
+    if ros_i16(signed.value.data) != -1 { return 13 }
+    if ros_live(node) != 0 { return 14 }
+    let closed = ros_close(node, 1000).wait
+    return closed
+}

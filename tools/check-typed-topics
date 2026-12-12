@@ -24,13 +24,15 @@ def foreign():
 
 def main():
     started = time.monotonic()
-    from typed_topics import publish, subscription
-    cases = {"V-01": foreign, "V-02": publish, "V-03": subscription}
+    cases = {"V-01": foreign, "V-02": None, "V-03": None, "V-04": None}
     parser = argparse.ArgumentParser()
     parser.add_argument("--case", choices=cases)
     arg = parser.parse_args()
     if not __debug__ or os.environ.get("ROS_LOCALHOST_ONLY") != "1":
         sys.exit("requires assertions and isolated loopback")
+    if arg.case != "V-01":
+        from typed_topics import controls, publish, subscription
+        cases.update({"V-02": publish, "V-03": subscription, "V-04": lambda: controls("lifetime")})
     if arg.case:
         cases = {arg.case: cases[arg.case]}
     print(f"select={len(cases)} discovery={time.monotonic()-started:.6f}", flush=True)

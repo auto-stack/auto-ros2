@@ -204,11 +204,51 @@ or client/server for services and actions. The lock covers selected roots,
 roles, aliases, data dependencies and native Rust packages. Review differences
 with `check` before `update`. Reordering entries has no effect.
 
-The current project provider creates ordinary message endpoint factories only.
-A generated `Chatter_publisher(node, topic, flags)` returns an endpoint whose
-key must be positive. The example checks actual ROS discovery before closing.
-Data transfer, service/action operations and view fields are not yet available
-through this new path. Existing `auto_lab` programs retain the v1 API.
+### Scalar and text Topics
+
+For a root with both roles, the generator supplies two nominal endpoint types.
+The default depth is three. Use the explicit depth forms for keep-last 1–256.
+Flags select reliable (bit 0) and transient local (bit 1). Check each creation
+key before use. The following function assumes the node owner closes the
+session with `ros_close(node, 1000).wait` on every return path, retrying -16
+after held objects are released.
+
+```text
+fn relay(node int) int {
+    let input = Chatter_subscription_with_depth(node, "in", 1, 8)
+    if input.key < 1 { return input.key }
+    let output = Chatter_publisher(node, "out", 1)
+    if output.key < 1 { return output.key }
+    let ready = Chatter_wait_match(output, 1500)
+    if ready < 1 { return ready }
+    let result = Chatter_receive(input, 1500)
+    if result.status != 0 { return result.status }
+    return Chatter_publish(output, result.value)
+}
+```
+
+Use `Ros_std_msgs_msg_String("hello")` to construct a message. A positive
+match count measures discovery. A send status of zero means the native call
+accepted the message. Receive returns a status and an independent value,
+valid only on success. Waits use 1–30000 ms and report -110 on deadline.
+`Chatter_dropped(input)` counts samples refused at the local queue (newest
+refused when full). `ros_release(node, endpoint.key)` releases a handle.
+The session owns the native graph until close.
+
+Each write is staged under a unique key. Each received sample has a
+five-byte completion ticket with a sign flag and a little-endian magnitude.
+The generated wrapper returns the ticket through view_close. Rejected,
+cancelled or drained completions use the same destructor. Records and
+frames share 256 reservations and 64 MiB per session. Default text limit
+is 65,536 UTF-8 bytes, further capped by IDL bounds. No embedded NUL.
+Native allocations before delivery and independent Auto values have their
+own lifetimes. ACE Foreign call/run budgets still apply.
+
+This step provides operations for ordinary scalar and text messages.
+Nested messages and collections retain factory-only support. Inspect
+`operations` in endpoints.json. Services, actions and views require later
+generator stages. Existing `auto_lab` programs retain the v1 API.
+
 Run installed packages with the same ROS dependencies. A compiler and SDK
 sources are not needed at runtime. The CMake installer stages the runtime and managed launchers in the
 destination prefix. A failed update restores the previous managed files.
@@ -222,3 +262,38 @@ Set PROJECT_INSTALL and OTHER_INSTALL to the respective installed
 `auto_minimal` package prefixes. Use the base Humble environment without
 the lab overlay, an absolute TMPDIR, an isolated domain and loopback.
 Select individual cases with `--case V-01` through `--case V-04`.
+
+### Reproduce the typed Topic checks
+
+Use a fresh Humble shell with the settings above. A, TMPDIR and the Cargo
+target must be absolute writable directories. Prepare once after a change.
+
+```bash
+cp -r fixtures/auto_minimal "$A/text"
+sed -i 's/"publisher"/"publisher","subscription"/' "$A/text/ros2.bindings.json"
+python3 -m auto_ros2.endpoints init "$A/text"
+python3 - "$A/text/src" <<'PY'
+from pathlib import Path
+import sys
+for f in Path("fixtures/typed_topics").glob("*.at.in"):
+    (Path(sys.argv[1]) / f.stem).write_text(
+        f.read_text().replace("@MAX@", "x"*65536).replace("@OVER@", "x"*65537))
+PY
+colcon --log-base "$A/text-log" build --paths "$A/text" \
+  --build-base "$A/text-build" --install-base "$A/text-install"
+export TOPIC_INSTALL="$A/text-install/auto_minimal"
+export TOPIC_CONTROLS="$A/control" FOREIGN_PROBE="$A/probe"
+bash tools/prepare-foreign-values "$FOREIGN_PROBE"
+python3 tools/prepare-topic-errors
+bash tools/prepare-topic-ports
+python3 tools/check-typed-topics
+```
+
+Run individual cases with `--case V-01` through `--case V-04`.
+The negative source controls check for `source.type-mismatch`. The live
+checks relocate the installation, run both backends against rclpy and use
+a test build of the generated shim for raw byte and cancellation controls.
+To check mixed fields separately, use another copy of auto_minimal with
+rcl_interfaces as an extra dependency. Replace the selection with
+`fixtures/typed_topics/scalars.json` before init and use `scalars.at` as
+the only program. Run both installed scalar executables.

@@ -10,6 +10,6 @@ for dep in ace_av_core ros_env async_std rclrs; do
 done
 IFS=: read -ra paths <<< "$LD_LIBRARY_PATH"
 for path in "${paths[@]}"; do args+=(-L "native=$path"); done
-rustc --edition=2021 --test -L "dependency=$deps" "${args[@]}" \
-  --extern auto_ros2="$CARGO_TARGET_DIR/debug/libauto_ros2.rlib" \
+rustc --edition=2021 --cfg 'feature="legacy"' --test -L "dependency=$deps" "${args[@]}" \
+  --extern "auto_ros2=$(ls "$deps"/libauto_ros2-*.rlib)" \
   "$out/src/check_ports.rs" -o "$out/check-ports"

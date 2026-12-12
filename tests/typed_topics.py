@@ -28,6 +28,13 @@ def peer():
         assert [(r["type"], r["role"]) for r in contract["rows"]] == [
             ("std_msgs/msg/String", "publisher"), ("std_msgs/msg/String", "subscription")]
         assert "lab_interfaces" not in contract["native"]["rust"]
+        sdk = Path(__file__).resolve().parents[1]
+        for name, digest in contract["inputs"].items():
+            assert hashlib.sha256((sdk / name).read_bytes()).hexdigest() == digest, name
+        for app in ("send", "receive"):
+            template = (sdk / "fixtures/typed_topics" / (app + ".at.in")).read_text()
+            source = template.replace("@MAX@", MAX).replace("@OVER@", MAX + "x")
+            assert (root / (app + ".at")).read_text().endswith(source), app
         procs = []
         rclpy.init(args=[])
         node = rclpy.create_node("native_text")

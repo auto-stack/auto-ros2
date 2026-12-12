@@ -68,6 +68,7 @@ def selection(base):
         ({"type": "other/msg/Twist"}, "missing direct dependency"),
         ({"as": "main"}, "reserved"), ({"as": "3x"}, "invalid"),
         ({"as": "Example"}, "conflicting"), ({"as": "Example_client_Endpoint"}, "conflicting"),
+        ({"as": "Example_client_with_depth"}, "conflicting"),
         ({"type": entries[0]["type"], "roles": ["server"]}, "conflicting"),
     ]:
         item = {**single, **bad}

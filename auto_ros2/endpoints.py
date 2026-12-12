@@ -44,6 +44,19 @@ def fields(obj, path, allowed):
     return result
 
 
+def generated_names(alias, roles):
+    for role in roles:
+        for suffix in ("", "_Endpoint", "_with_depth"):
+            yield f"{alias}_{role}{suffix}"
+        if role == "publisher":
+            yield alias + "_publish"
+            yield alias + "_wait_match"
+        if role == "subscription":
+            yield alias + "_Received"
+            yield alias + "_receive"
+            yield alias + "_dropped"
+
+
 def selection(project, locations=None):
     raw = json.loads(model.read(project / MANIFEST), object_pairs_hook=Pairs)
     cfg = fields(raw, "$", {"version", "interfaces"})
@@ -75,8 +88,7 @@ def selection(project, locations=None):
         if (type(roles) is not list or not roles or any(r not in ROLES[kind] for r in roles)
                 or len(set(roles)) != len(roles)):
             raise ValueError(f"{loc}.roles: invalid or repeated role")
-        for name in [key, alias] + [f"{alias}_{r}{suffix}" for r in roles
-                                    for suffix in ("", "_Endpoint")]:
+        for name in [key, alias, *generated_names(alias, roles)]:
             if name in names:
                 raise ValueError(f"{loc}: conflicting name {name} with {names[name]}")
             names[name] = loc
@@ -126,7 +138,7 @@ def describe(project):
     names = set(declared) | {"RosI16", "RosU16", "RosNumericView", "RosCloudView", "RosImageView"}
     for root in roots:
         key, alias = root["type"], root["as"]
-        for name in [alias] + [f"{alias}_{r}{s}" for r in root["roles"] for s in ("", "_Endpoint")]:
+        for name in [alias, *generated_names(alias, root["roles"])]:
             if name in names and name != model.auto_name(key):
                 raise ValueError(f"{locations[key]} {key}: {name} conflicts with {declared.get(name, 'SDK')}")
     native = native_inputs(records)
