@@ -43,7 +43,8 @@ def fixture(records, key, part):
     for f in records[key]["parts"][part]["fields"]:
         val = scalar(f["type"])
         if f["representation"] == "view":
-            val = b"\x01\x02\xaa\x03\x04\xbb"
+            val = (struct.pack("<ff", 1.25, -2.0) if f["type"] == "float32"
+                   else b"\x01\x02\xaa\x03\x04\xbb")
         elif f["shape"] != "value":
             val = [val] * (f["size"] or 2)
         fields[f["name"]] = val
@@ -72,7 +73,7 @@ class Interfaces(unittest.TestCase):
                 for name, item in expected.items():
                     check(getattr(value, name), item)
             elif isinstance(expected, bytes):
-                self.assertEqual(bytes(value), expected)
+                self.assertEqual(memoryview(value).tobytes(), expected)
             elif isinstance(expected, list):
                 self.assertEqual(len(value), len(expected))
                 for actual, item in zip(value, expected):
@@ -155,7 +156,7 @@ fn main() i64 {{
     def test_limits(self):
         b = self.bind(SAMPLE)
         fields = fixture(self.records, SAMPLE, "")
-        for key, val in [("axis", []), ("label", "温"*6), ("flags", [1]*5),
+        for key, val in [("axis", []), ("spectrum", b"x"), ("spectrum", bytes(65537*4)), ("label", "温"*6), ("flags", [1]*5),
                          ("low", -129), ("samples", [0]*65537), ("label", "\ud800"),
                          ("reading", True), ("typo", 1)]:
             with self.subTest(key=key), self.assertRaises(ValueError):

@@ -133,3 +133,14 @@ fn layout_overflow() {
         Error::Budget
     );
 }
+
+#[test]
+fn numeric_block() {
+    let mut msg = ros_env::lab_interfaces::msg::rmw::Sample::default();
+    msg.spectrum = vec![1.25f32, -2.0].try_into().unwrap();
+    let view = schema::ros_lab_interfaces_msg_sample_spectrum(OWNER, &msg).unwrap();
+    let values = view.block(OWNER, 0..2).unwrap();
+    assert_eq!(values, &[1.25, -2.0]);
+    assert_eq!(values.as_ptr(), msg.spectrum.as_ptr());
+    assert_eq!(view.block(OWNER, 1..3), Err(Error::Bounds));
+}

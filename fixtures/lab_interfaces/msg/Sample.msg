@@ -13,3 +13,4 @@ string<=16 label "auto"
 uint8[<=4] flags
 int32[] samples
 geometry_msgs/Vector3 direction
+float32[<=65536] spectrum
