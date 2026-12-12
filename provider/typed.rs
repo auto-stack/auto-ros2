@@ -92,6 +92,129 @@ mod typed {
         );
         Err(error)
     }
+    // Raw RMW strings expose the length (including interior NULs). Do not
+    // convert them via Display, which decodes invalid UTF-8 lossily.
+    pub(super) fn raw_text(value: &[std::os::raw::c_char]) -> &[u8] {
+        // SAFETY: c_char is one byte. Preserve the slice lifetime and length.
+        unsafe { std::slice::from_raw_parts(value.as_ptr().cast(), value.len()) }
+    }
+
+    pub(super) struct Reading {
+        message: Resource,
+        _hold: Hold,
+    }
+
+    struct Inbox<T> {
+        queue: async_std::channel::Receiver<Result<Reading>>,
+        refused: Arc<AtomicUsize>,
+        marker: std::marker::PhantomData<T>,
+    }
+
+    impl<T> Drop for Inbox<T> {
+        fn drop(&mut self) {
+            self.queue.close();
+            while self.queue.try_recv().is_ok() {}
+        }
+    }
+
+    pub(super) fn subscribe<T: rclrs::MessageIDL + Send>(
+        s: &mut NodeState,
+        name: &str,
+        q: Profile,
+        measure: fn(&T) -> Result<usize>,
+    ) -> Result<i32> {
+        let (tx, queue) = async_std::channel::bounded(q.depth as usize);
+        let refused = Arc::new(AtomicUsize::new(0));
+        let counter = refused.clone();
+        let account = s.session.account();
+        s.session.subscribe::<T>(name, q, move |message| {
+            if tx.is_closed() {
+                return;
+            }
+            let item = measure(&message).and_then(|size| {
+                let hold = account.reserve(size)?;
+                Ok(Reading {
+                    message: Box::new(message),
+                    _hold: hold,
+                })
+            });
+            if tx.try_send(item).is_err() {
+                counter.fetch_add(1, Relaxed);
+            }
+        })?;
+        s.put(Inbox::<T> {
+            queue,
+            refused,
+            marker: std::marker::PhantomData,
+        })
+    }
+
+    pub(super) fn refused<T: 'static>(node: i32, key: i32) -> i32 {
+        code(with(node, |s| {
+            Ok(s.get::<Inbox<T>>(key)?
+                .refused
+                .load(Relaxed)
+                .min(i32::MAX as usize) as i32)
+        }))
+    }
+
+    pub(super) fn receive<T: 'static>(node: i32, key: i32, ms: i32) -> Result<i32> {
+        let queue = with(node, |s| Ok(s.get::<Inbox<T>>(key)?.queue.clone()))?;
+        let value = block_on(async_std::future::timeout(budget(ms)?, queue.recv()))
+            .map_err(|_| Failure::DeadlineUnknown)?
+            .map_err(|_| Failure::Disconnected)??;
+        with(node, |s| {
+            s.get::<Inbox<T>>(key)?;
+            s.put(value)
+        })
+    }
+
+    pub(super) fn read<T: 'static, V>(node: i32, key: i32, get: impl FnOnce(&T) -> V) -> Result<V> {
+        with(node, |s| {
+            let value = s
+                .get::<Reading>(key)?
+                .message
+                .downcast_ref::<T>()
+                .ok_or(Failure::WrongSession)?;
+            Ok(get(value))
+        })
+    }
+
+    // A live descriptor owns its Reading even if closing starts concurrently.
+    // A cancelled or drained port runs this exact same release callback.
+    struct Ticket {
+        node: i32,
+        key: i32,
+        bytes: Box<[u8; 5]>,
+    }
+    fn tickets() -> &'static Mutex<HashMap<u64, Ticket>> {
+        static TABLE: OnceLock<Mutex<HashMap<u64, Ticket>>> = OnceLock::new();
+        TABLE.get_or_init(Default::default)
+    }
+
+    unsafe extern "C" fn drop_ticket(owner: u64) {
+        let ticket = tickets().lock().unwrap().remove(&owner);
+        if let Some(t) = ticket.filter(|t| t.key > 0) {
+            let state = nodes().lock().unwrap().get(&t.node).cloned();
+            if let Some(state) = state {
+                state.lock().unwrap().items.remove(&t.key);
+            }
+        }
+    }
+
+    pub(super) fn deliver(node: i32, ctx: i64, port: u64, key: i32) {
+        static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let owner = SERIAL.fetch_add(1, Relaxed);
+        let mut bytes = Box::new([0; 5]);
+        bytes[..4].copy_from_slice(&key.unsigned_abs().to_le_bytes());
+        bytes[4] = u8::from(key < 0);
+        let ptr = bytes.as_ptr();
+        tickets()
+            .lock()
+            .unwrap()
+            .insert(owner, Ticket { node, key, bytes });
+        ace_port_complete_view(ctx, port, ptr, 5, owner, 1, drop_ticket);
+    }
 }
 #[allow(unused_imports)]
 use typed::*;

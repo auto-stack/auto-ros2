@@ -91,3 +91,82 @@ fn {alias}_publish(ep {ep}, msg {message}) int {{
 }}
 """
     return auto, rust
+
+
+def zero(f):
+    ty = schema.SCALAR[f["type"]]
+    if ty in ("i16", "u16"):
+        return f'{schema.AUTO[f["type"]]}(0u8, 0{ty[0]}8)'
+    return {"Str": '""', "bool": "false", "f32": "0.0f32", "f64": "0.0f64"}.get(ty, "0" + ty)
+
+
+def getter(op, index, ty, f):
+    name = f"{op}_get{index}"
+    scalar = schema.SCALAR[f["type"]]
+    arg = "msg." + f["name"]
+    ret = lane(f)
+    expr = f"{name}(ep.node, key)"
+    if scalar == "Str":
+        arg = f"String::from_utf8(raw_text(&{arg}).to_owned()).expect(\"validated text\")"
+        ret = "Str"
+    elif scalar in ("i16", "u16"):
+        high = f"{name}_hi"
+        rust = ffi(name, PAIR, f"read::<{ty}, _>(node, key, |msg| i32::from({arg} as u8)).unwrap_or_default()")
+        rust += ffi(high, PAIR, f"read::<{ty}, _>(node, key, |msg| i32::from({arg} >> 8)).unwrap_or_default()")
+        return (f'{schema.AUTO[f["type"]]}({expr}.as(u8), {high}(ep.node, key).as({scalar[0]}8))', rust)
+    elif scalar in ("i8", "u8"):
+        arg = f"i32::from({arg})"
+        expr += f".as({scalar})"
+    return expr, ffi(name, PAIR, f"read::<{ty}, _>(node, key, |msg| {arg}).unwrap_or_default()", ret)
+
+
+def subscription(alias, slot, record):
+    key = record["key"]
+    ty = native(record)
+    message = schema.auto_name(key)
+    fields = record["parts"][""]["fields"]
+    op = f"ros_s{slot}"
+    ep = alias + "_subscription_Endpoint"
+    rust = ffi(op + "_wait", PAIR + ", ms: i32",
+               f"event(Completion::Record(node), ctx, port, move || receive::<{ty}>(node, key, ms))",
+               None)
+    rust += ffi(op + "_drops", PAIR, f"refused::<{ty}>(node, key)")
+    rust += ffi(op + "_check", PAIR, f"code(read::<{ty}, _>(node, key, |_| 0))")
+    measure, values = [], []
+    for i, f in enumerate(fields):
+        expr, shim = getter(op, i, ty, f)
+        values.append(expr)
+        rust += shim
+        if f["type"] == "string":
+            name = f["name"]
+            measure.append(f"""let text = raw_text(&msg.{name});
+            text_check(text, {limit(f)}, "{key}.{name}")?;
+            let size = size.checked_add(text.len() + 1).ok_or(Failure::ResourceLimit)?;""")
+    var = "msg" if measure else "_msg"
+    arm = f"""subscribe::<{ty}>(s, name, q, |{var}| {{
+            let size = std::mem::size_of::<{ty}>();
+            {" ".join(measure)}
+            Ok(size)
+        }})"""
+    result = alias + "_Received"
+    blank = ", ".join(map(zero, fields)) or "0u8"
+    args = ", ".join(values) or "0u8"
+    auto = f"""type {result} {{ status int; value {message} }}
+fn {alias}_dropped(ep {ep}) int {{
+    return {op}_drops(ep.node, ep.key)
+}}
+fn {alias}_receive(ep {ep}, ms int) {result} {{
+    let ticket = {op}_wait(ep.node, ep.key, ms).wait
+    let key = view_at(ticket, 0) + view_at(ticket, 1) * 256 + view_at(ticket, 2) * 65536 + view_at(ticket, 3) * 16777216
+    if view_at(ticket, 4) != 0 {{
+        view_close(ticket)
+        return {result}(0 - key, {message}({blank}))
+    }}
+    let msg = {message}({args})
+    let status = {op}_check(ep.node, key)
+    view_close(ticket)
+    if status != 0 {{ return {result}(status, {message}({blank})) }}
+    return {result}(0, msg)
+}}
+"""
+    return arm, auto, rust

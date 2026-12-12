@@ -1,0 +1,22 @@
+task Listener {
+    on {
+        n int -> { reply(n + 1) }
+    }
+}
+fn main() int {
+    let node = ros_open("receive_text", "/typed")
+    let sub = Chatter_subscription_with_depth(node, "input", 1, 8)
+    let echo = Chatter_publisher_with_depth(node, "echo", 1, 8)
+    if Chatter_wait_match(echo, 2300) < 1 { return 21 }
+    for i in 0..6 {
+        let item = Chatter_receive(sub, 1800)
+        if item.status != 0 { return 22 }
+        if ros_live(node) > 5 - i { return 23 }
+        if Chatter_publish(echo, item.value) != 0 { return 24 }
+    }
+    let miss = Chatter_receive(sub, 150)
+    if miss.status != -110 { return 25 }
+    if ros_live(node) != 0 { return 26 }
+    let closed = ros_close(node, 1000).wait
+    return closed
+}

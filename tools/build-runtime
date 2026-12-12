@@ -7,19 +7,25 @@ sdk=$(cd "$(dirname "$0")/.." && pwd)
 out=${1:?provide an absolute output directory}
 [[ $out = /* && $CARGO_TARGET_DIR = /* && $ROS_BINDINGS = /* ]]
 mkdir -p "$out/src"
-cargo build --locked --offline --manifest-path "$sdk/tools/host/Cargo.toml"
 host=$CARGO_TARGET_DIR/debug/ros-host
 features=true
 profile=(--features legacy)
 rustc -Vv >"$out/rustc-id"
 if [[ -f "$(dirname "$ROS_BINDINGS")/endpoints.rs" ]]; then
+  # The project driver already built this exact host before generation.
   bindings=$(dirname "$ROS_BINDINGS")
+  python3 - "$bindings/endpoints.json" "$host" <<'PY'
+import hashlib, json, pathlib, sys
+if json.loads(pathlib.Path(sys.argv[1]).read_bytes())["host"] != hashlib.sha256(pathlib.Path(sys.argv[2]).read_bytes()).hexdigest():
+    sys.exit("project-host-changed")
+PY
   features=false
   profile=()
   export CARGO_TARGET_DIR="$CARGO_TARGET_DIR/projects/$(basename "$bindings")"
   mkdir -p "$CARGO_TARGET_DIR/debug"
   cat "$sdk/provider/project.rs" "$sdk/provider/common.rs" "$sdk/provider/typed.rs" "$bindings/endpoints.rs" >"$out/provider.rs"
 else
+  cargo build --locked --offline --manifest-path "$sdk/tools/host/Cargo.toml"
   cat "$sdk/provider/runtime.rs" "$sdk/provider/common.rs" >"$out/provider.rs"
 fi
 cp "$sdk/provider/meter.rs" "$sdk/provider/server.rs" "$out/src/"

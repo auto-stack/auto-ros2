@@ -92,6 +92,8 @@ fn budget(ms: i32) -> Result<Duration> {
 enum Completion {
     Scalar,
     Handle(i32),
+    #[cfg(not(feature = "legacy"))]
+    Record(i32),
     #[cfg(feature = "legacy")]
     Frame(i32),
 }
@@ -111,6 +113,8 @@ unsafe extern "C" fn drop_frame(id: u64) {
 }
 fn finish(ctx: i64, port: u64, completion: Completion, value: i32) {
     match completion {
+        #[cfg(not(feature = "legacy"))]
+        Completion::Record(node) => deliver(node, ctx, port, value),
         #[cfg(feature = "legacy")]
         Completion::Frame(node) => {
             if value <= 0 {
@@ -189,7 +193,10 @@ pub fn ros_close(ctx: i64, port: u64, node: i32, ms: i32) -> i32 {
         };
         {
             let mut s = state.lock().unwrap();
+            #[cfg(feature = "legacy")]
             s.items.clear();
+            #[cfg(not(feature = "legacy"))]
+            s.items.retain(|_, value| value.is::<Reading>());
             s.session.close(t)?;
         }
         nodes().lock().unwrap().remove(&node);
@@ -199,6 +206,10 @@ pub fn ros_close(ctx: i64, port: u64, node: i32, ms: i32) -> i32 {
 // auto-ffi fn ros_release symbol=ros2.release.v1 form=pure ret=i32
 pub fn ros_release(node: i32, key: i32) -> i32 {
     code(with(node, |s| {
+        #[cfg(not(feature = "legacy"))]
+        if s.get::<Reading>(key).is_ok() {
+            return Err(Failure::WrongSession);
+        }
         s.items.remove(&key).ok_or(Failure::WrongSession)?;
         Ok(0)
     }))

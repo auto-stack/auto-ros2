@@ -83,3 +83,46 @@ def publish():
     for v in values.values():
         assert v == ["", "新消息", MAX, "done"], [len(s) for s in v]
     print("AV A2R sent bytes=[0,9,65536,4] rejected=NUL,65537,forged,package,role")
+
+
+def receive():
+    seen = {b: [] for b in BACKENDS}
+    expected = {b: ["", "1", "2", "3", b + "新消息", MAX] for b in BACKENDS}
+    with peer() as (_, node, launch, spin):
+        pubs = {}
+        wrong = node.create_publisher(String, "/typed/input", 10)
+        for b in BACKENDS:
+            pubs[b] = node.create_publisher(String, f"/typed/input_{b}", 10)
+            node.create_subscription(String, f"/typed/echo_{b}",
+                                     lambda msg, k=b: seen[k].append(msg.data), 10)
+            launch("receive", b, "input", "echo")
+        spin(lambda: all(p.get_subscription_count() == 1 for p in pubs.values()))
+        assert wrong.get_subscription_count() == 0
+        wrong.publish(String(data="misdirected"))
+        for b in BACKENDS:
+            for text in expected[b]:
+                pubs[b].publish(String(data=text))
+        spin(lambda: all(len(v) >= 6 for v in seen.values()))
+    for b in BACKENDS:
+        assert seen[b] == expected[b], [len(s) for s in seen[b]]
+    print("AV A2R receive/echo=6+6 remap=2 wrong=0 timeout=-110")
+
+
+def controls(label):
+    root = Path(os.environ["TOPIC_CONTROLS"])
+    contract = Path(os.environ["TOPIC_INSTALL"]) / REL / "endpoints.json"
+    assert (root / "ports.id").read_text().strip() == hashlib.sha256(contract.read_bytes()).hexdigest()
+    assert (root / "topic_ports.rs").read_bytes() == Path(__file__).with_name("topic_ports.rs").read_bytes()
+    result = subprocess.run([root / "test-ports", "--exact", f"topic_ports::{label}",
+                             "--test-threads=1", "--nocapture"], capture_output=True,
+                            text=True, timeout=6, cwd=root)
+    if result.returncode:
+        print(result.stdout, result.stderr)
+        result.check_returncode()
+    assert "1 passed; 0 failed; 0 ignored" in result.stdout, result.stdout
+    print(result.stdout.strip())
+
+
+def subscription():
+    receive()
+    controls("qos")

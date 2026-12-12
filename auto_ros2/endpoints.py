@@ -196,6 +196,11 @@ fn {name}(node int, topic Str, flags int) {name}_Endpoint {{
                     auto.append(body)
                     functions.append(shim)
                     ops.extend(["publish", "wait_match"])
+            elif scalar:
+                arm, body, shim = topics.subscription(alias, slot, record)
+                auto.append(body)
+                functions.append(shim)
+                ops.extend(["receive", "dropped"])
             else:
                 arm = f"""{{
                 let (tx, rx) = async_std::channel::bounded(q.depth as usize);
