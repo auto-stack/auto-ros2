@@ -15,7 +15,7 @@ SDK = Path(__file__).resolve().parents[1]
 
 
 @contextlib.contextmanager
-def peer(prefix, package, app, namespace, *, exit_timeout=2):
+def peer(prefix, package, app, namespace, *, exit_timeout=2, isolate_namespace=False):
     prefix = Path(prefix).resolve(strict=True)
     root = prefix / "share" / package / "auto"
     contract = json.loads((root / "endpoints.json").read_bytes())
@@ -30,6 +30,8 @@ def peer(prefix, package, app, namespace, *, exit_timeout=2):
     def launch(b, *topics):
         assert b in BACKENDS and b not in procs
         args = ["ros2", "run", package, f"{app}_{b}", "--ros-args", "-r", f"__node:={app}_{b}"]
+        if isolate_namespace:
+            args.extend(["-r", f"__ns:=/{namespace}/{b}"])
         for topic in topics:
             args.extend(["-r", f"{topic}:=/{namespace}/{topic}_{b}"])
         env = {k: v for k, v in os.environ.items() if k.startswith(

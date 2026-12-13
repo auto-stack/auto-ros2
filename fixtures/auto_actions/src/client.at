@@ -1,0 +1,62 @@
+task Listener {
+    on {
+        n int -> { reply(n + 1) }
+    }
+}
+fn check(values List<int>, n int) int {
+    if values.len() != n { return 1 }
+    if values.get(0) != 0 || values.get(1) != 1 { return 2 }
+    if n > 2 && values.get(2) != 1 { return 3 }
+    if n > 3 && values.get(3) != 2 { return 4 }
+    if n > 4 && values.get(4) != 3 { return 5 }
+    return 0
+}
+fn main() int {
+    let n = ros_open("caller", "/act")
+    let a = Fib_client(n, "example")
+    let b = Tutorial_client(n, "tutorial")
+    let x = Fib_start(a, Ros_example_interfaces_action_Fibonacci_Goal(4), 1700)
+    let y = Fib_start(a, Ros_example_interfaces_action_Fibonacci_Goal(3), 1700)
+    if x.key < 1 || y.key < 1 { return 10 }
+    if Fib_uuid(x) == Fib_uuid(y) { return 11 }
+    var i = 2
+    for (i <= 5) {
+        let step = Fib_feedback(x, 1200)
+        if step.status != 0 { return 12 }
+        if check(step.value.sequence, i) != 0 { return 13 }
+        i = i + 1
+    }
+    let mixed = Fib_feedback(y, 1200)
+    if mixed.status != 0 || mixed.value.sequence.get(0) != 33 { return 14 }
+    let second = Fib_result(y, 1200)
+    if second.status != 0 || second.terminal != 6 || second.value.sequence.get(0) != 31 { return 15 }
+    let first = Fib_result(x, 1200)
+    if first.status != 0 || first.terminal != 4 { return 16 }
+    if check(first.value.sequence, 5) != 0 { return 17 }
+    let again = Fib_result(x, 50)
+    if again.status != -12 || Fib_dropped(x) != 0 { return 18 }
+    if Fib_release(x) != 0 || Fib_release(y) != 0 { return 19 }
+    let refused = Tutorial_start(b, Ros_action_tutorials_interfaces_action_Fibonacci_Goal(-1), 1600)
+    if refused.key != -13 { return 20 }
+    let keep = Tutorial_start(b, Ros_action_tutorials_interfaces_action_Fibonacci_Goal(7), 1600)
+    if Tutorial_cancel(keep, 1100) != 0 { return 21 }
+    let kept = Tutorial_result(keep, 1100)
+    if kept.status != 0 || kept.terminal != 4 || kept.value.sequence.get(0) != 70 { return 22 }
+    if Tutorial_release(keep) != 0 { return 23 }
+    let stop = Tutorial_start(b, Ros_action_tutorials_interfaces_action_Fibonacci_Goal(6), 1100)
+    if Tutorial_cancel(stop, 1100) != 1 { return 24 }
+    let stopped = Tutorial_result(stop, 1100)
+    if stopped.status != 0 || stopped.terminal != 5 || stopped.value.sequence.get(0) != 60 { return 25 }
+    if Tutorial_release(stop) != 0 { return 26 }
+    let slow = Tutorial_start(b, Ros_action_tutorials_interfaces_action_Fibonacci_Goal(77), 1100)
+    let late = Tutorial_result(slow, 60)
+    if late.status != -110 || Tutorial_release(slow) != 0 { return 27 }
+    let fresh = Tutorial_start(b, Ros_action_tutorials_interfaces_action_Fibonacci_Goal(8), 1100)
+    let typed = Tutorial_feedback(fresh, 1200)
+    if typed.status != 0 || typed.value.partial_sequence.get(0) != 81 { return 28 }
+    let last = Tutorial_result(fresh, 1100)
+    if last.status != 0 || last.terminal != 4 || last.value.sequence.get(0) != 80 { return 29 }
+    if Tutorial_release(fresh) != 0 { return 30 }
+    if ros_live(n) != 0 || ros_bytes(n) != 0 { return 31 }
+    return ros_close(n, 1000).wait
+}

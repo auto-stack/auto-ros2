@@ -158,7 +158,9 @@ mod actions {
         let ack = block_on(timeout(t, cancel)).map_err(|_| Failure::DeadlineUnknown)?;
         with(n, |s| {
             remote::<A>(s, k, ep)?;
-            Ok(i32::from(ack.is_accepted()))
+            // Humble rclpy can return ERROR_NONE with an empty goals_canceling
+            // list after a policy rejection. Require an actual single-goal entry.
+            Ok(i32::from(ack.is_accepted() && ack.stamp.is_some()))
         })
     }
     pub(super) fn result<A: ActionIDL>(
