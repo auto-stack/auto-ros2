@@ -116,9 +116,11 @@ impl<S: ServiceIDL> Server<S> {
             std::thread::sleep(Duration::from_millis(1));
         }
     }
-    pub fn owns(&self, reply: &Reply<S>) -> bool {
+    pub fn issued(&self, reply: &Reply<S>) -> bool {
         reply.owner.ptr_eq(&Arc::downgrade(&self.state))
-            && self.state.lock().unwrap().waiting.contains_key(&reply.id)
+    }
+    pub fn owns(&self, reply: &Reply<S>) -> bool {
+        self.issued(reply) && self.state.lock().unwrap().waiting.contains_key(&reply.id)
     }
     pub fn reply(&self, right: &Reply<S>, value: S::Response, hold: Hold) -> Result<()> {
         if !self.owns(right) {

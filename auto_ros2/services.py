@@ -29,7 +29,7 @@ def client(alias, slot, record, records):
     rust += ffi(op + "_submit", PAIR + ", target: i32, ms: i32",
                 f"services::submit::<{ty}>(node, key, target, {n}, ms, {measure})")
     rust += ffi(op + "_wait", PAIR + ", pending: i32",
-                f"event(Completion::Record(node), ctx, port, move || services::wait::<{ty}>(node, key, pending))",
+                f"services::wait::<{ty}>(ctx, port, node, key, pending)",
                 None)
     auto = endpoint(alias, "client", slot) + f"""type {result} {{ status int; value {msg}_Response }}
 type {alias}_Pending {{ node int; endpoint int; key int }}
@@ -72,6 +72,8 @@ def server(alias, slot, record, records):
     rust = ffi(op + "_wait", PAIR + ", ms: i32",
                f"event(Completion::Record(node), ctx, port, move || services::take::<{ty}>(node, key, ms))",
                None)
+    rust += ffi(op + "_abandon", PAIR + ", right: i32",
+                f"services::abandon::<{ty}>(node, key, right)")
     rust += ffi(op + "_claim", PAIR + ", target: i32",
                 f"services::claim::<{ty}>(node, key, target)")
     rust += ffi(op + "_start", PAIR, f"start::<{ty}_Response, services::Host<{ty}>>(node, key)")
@@ -93,7 +95,7 @@ fn {alias}_take(ep {ep}, ms int) {result} {{
     return {result}(0, msg, {right}(ep.node, ep.key, key2))
 }}
 fn {alias}_abandon(right {right}) int {{
-    return ros_release(right.node, right.key)
+    return {op}_abandon(right.node, right.endpoint, right.key)
 }}
 fn {alias}_reply(ep {ep}, right {right}, msg {msg}_Response) int {{
     if right.node != ep.node || right.endpoint != ep.key {{ return -12 }}

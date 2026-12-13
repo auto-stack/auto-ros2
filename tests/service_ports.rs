@@ -119,14 +119,54 @@ fn isolation() {
     assert_eq!(ros_live(n), 0);
     assert_eq!(ros_bytes(n), 0);
     assert_eq!(ros_bytes(m), 0);
+    // Close with one issued right and one delivered, unclaimed request.
+    // Neither client may receive a synthetic successful answer.
+    type Add = ros_env::example_interfaces::srv::rmw::AddTwoInts;
+    let activity = with(n, |state| {
+        Ok(state.get::<services::Host<Add>>(s)?.activity.clone())
+    })
+    .unwrap();
+    let first = wait(n, c, submit(n, c, 7));
+    let stale = take(&host, n, s, 7);
+    let second = wait(n, c, submit(n, c, 8));
+    let unread = ports.register_event("unclaimed");
+    assert_eq!(ros_h1_wait(ctx, unread, n, s, 1500), 0);
+    until(|| ports.wait_events(&[unread], Duration::from_millis(10)) == EventWait::Published);
+    assert_eq!(activity.active.load(Acquire), 2);
+    assert_eq!(close(&host, n), -16);
+    until(|| activity.active.load(Acquire) == 0);
+    assert_eq!(
+        activity.started.load(Acquire),
+        activity.released.load(Acquire)
+    );
+    for p in [first, second] {
+        until(|| ports.wait_events(&[p], Duration::from_millis(10)) == EventWait::Published);
+        let PortValue::View(v) = ports.take_event(p).unwrap() else {
+            panic!("error ticket")
+        };
+        assert_eq!(host.views().at(v, 4).unwrap(), 1);
+        host.views().close(v).unwrap();
+    }
+    assert!(ports.cancel(unread));
     assert_eq!(close(&host, n), 0);
+
+    let abandoned = submit(m, b, 10);
+    let a = take(&host, m, t, 10);
+    let wrong_server = ros_bind(m, "other", 1, 1);
+    assert_eq!(ros_h1_abandon(m, wrong_server, a), -12);
+    assert_eq!(ros_h1_abandon(m, t, b), -12);
+    assert_eq!(ros_h1_abandon(m, t, a), 0);
+    assert_eq!(ros_h1_abandon(m, t, a), -12);
+    assert_eq!(code(services::take::<Add>(m, t, 50)), -107);
+    assert_eq!(ros_release(m, abandoned), 0);
+    until(|| ros_live(m) == 0);
     assert_eq!(close(&host, m), 0);
     let (new, service, client) = open("/left");
     let again = wait(new, client, submit(new, client, 6));
     let right = take(&host, new, service, 6);
     let d = ros_h1_start(new, service);
     assert_eq!(ros_h1_field0(new, d, 0), 0);
-    assert_eq!(ros_h1_send(new, d, service, r), -12);
+    assert_eq!(ros_h1_send(new, d, service, stale), -12);
     assert_eq!(ros_release(new, d), 0);
     answer(new, service, right, 7);
     let (v, k) = ticket(&host, again);
@@ -135,5 +175,43 @@ fn isolation() {
     assert_eq!(host.views().live_view_count(), 0);
     assert_eq!(ros_live(new), 0);
     assert_eq!(ros_bytes(new), 0);
+    // Admission starts at submission. Waiting on an admitted key must
+    // not request a second slot even while the other 63 are occupied.
+    let missing = ros_bind(new, "absent", 0, 1);
+    let begin = |ms| {
+        let d = ros_c0_start(new, missing);
+        assert_eq!(ros_c0_field0(new, d, 1), 0);
+        assert_eq!(ros_c0_field1(new, d, 2), 0);
+        ros_c0_submit(new, d, missing, ms)
+    };
+    let mut pending: Vec<_> = (0..64).map(|_| begin(30000)).collect();
+    assert!(pending.iter().all(|k| *k > 0));
+    assert_eq!(ACTIVE.load(Acquire), 64);
+    assert_eq!(begin(30000), -34);
+    assert_eq!(ros_live(new), 64);
+    for key in pending.drain(..) {
+        assert_eq!(ros_release(new, key), 0);
+    }
+    until(|| ACTIVE.load(Acquire) == 0 && ros_bytes(new) == 0);
+    let expired = begin(30);
+    assert!(expired > 0);
+    until(|| ACTIVE.load(Acquire) == 0 && ros_live(new) == 0);
+    assert_eq!(ros_release(new, expired), 0);
+    let call = submit(new, client, 20);
+    for _ in 0..63 {
+        pending.push(begin(30000));
+    }
+    let active = wait(new, client, call);
+    assert_eq!(ACTIVE.load(Acquire), 64);
+    for key in pending {
+        assert_eq!(ros_release(new, key), 0);
+    }
+    until(|| ACTIVE.load(Acquire) == 1);
+    let auth = take(&host, new, service, 20);
+    answer(new, service, auth, 21);
+    let (v, k) = ticket(&host, active);
+    assert_eq!(ros_c0_get0(new, k), 21);
+    host.views().close(v).unwrap();
+    until(|| ACTIVE.load(Acquire) == 0 && ros_bytes(new) == 0);
     assert_eq!(close(&host, new), 0);
 }

@@ -378,3 +378,10 @@ python3 tools/check-typed-services
 
 Select `--case V-01` through `--case V-04` for saturation, the client,
 the server or cancellation and restart respectively.
+
+Each `Sum_begin` reserves one of the provider's 64 active wait slots before
+starting the native call. `Sum_wait` shares the slot while the call is live.
+Admission at capacity returns -34. Release unused keys with `ros_release`
+to stop local retention. A modified or foreign reply key fails ownership
+checks before withdrawal. Closing drains outstanding service tasks. Release
+any unclaimed ticket and retry close after -16.

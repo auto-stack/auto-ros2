@@ -139,25 +139,46 @@ fn finish(ctx: i64, port: u64, completion: Completion, value: i32) {
         }
     }
 }
+static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+struct WaitSlot;
+impl WaitSlot {
+    fn reserve() -> Result<Arc<Self>> {
+        ACTIVE
+            .fetch_update(AcqRel, Acquire, |v| (v < 64).then_some(v + 1))
+            .map_err(|_| Failure::ResourceLimit)?;
+        Ok(Arc::new(Self))
+    }
+}
+impl Drop for WaitSlot {
+    fn drop(&mut self) {
+        ACTIVE.fetch_sub(1, Release);
+    }
+}
 fn event(
     completion: Completion,
     ctx: i64,
     port: u64,
     run: impl FnOnce() -> Result<i32> + Send + 'static,
 ) -> i32 {
-    static ACTIVE: AtomicUsize = AtomicUsize::new(0);
-    if ACTIVE.fetch_add(1, AcqRel) >= 64 {
-        ACTIVE.fetch_sub(1, Release);
-        return -34;
+    match WaitSlot::reserve() {
+        Ok(slot) => event_in_slot(completion, ctx, port, slot, run),
+        Err(e) => fault(e),
     }
+}
+fn event_in_slot(
+    completion: Completion,
+    ctx: i64,
+    port: u64,
+    slot: Arc<WaitSlot>,
+    run: impl FnOnce() -> Result<i32> + Send + 'static,
+) -> i32 {
     let worker = std::thread::Builder::new().spawn(move || {
         let value =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| code(run()))).unwrap_or(-5);
-        ACTIVE.fetch_sub(1, Release);
+        drop(slot);
         finish(ctx, port, completion, value);
     });
     if worker.is_err() {
-        ACTIVE.fetch_sub(1, Release);
         return -5;
     }
     0
