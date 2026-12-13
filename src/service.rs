@@ -201,6 +201,8 @@ impl Session {
         );
         drop(installing);
         let weak = Arc::downgrade(&state);
+        // Bound drain hooks by the same registration budget as topics.
+        self.keep(weak.clone())?;
         self.drains.push(Box::new(move || {
             if let Some(owner) = weak.upgrade() {
                 owner.lock().unwrap().stop(Failure::Closed);

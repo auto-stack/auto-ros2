@@ -22,6 +22,14 @@
       "roles": [
         "server"
       ]
+    },
+    {
+      "type": "std_msgs/msg/String",
+      "as": "Sensor",
+      "roles": [
+        "publisher",
+        "subscription"
+      ]
     }
   ]
 }

@@ -245,7 +245,7 @@ Native allocations before delivery and independent Auto values have their
 own lifetimes. ACE Foreign call/run budgets still apply.
 
 Ordinary scalar, text, nested and collection fields use the same Topic API. Inspect
-`operations` in endpoints.json. Services, actions and views require later
+`operations` in endpoints.json. Actions and views require later
 generator stages. Existing `auto_lab` programs retain the v1 API.
 
 Run installed packages with the same ROS dependencies. A compiler and SDK
@@ -334,3 +334,47 @@ python3 tools/check-record-conversion
 
 The four cases also run separately with `--case V-01` through `--case V-04`.
 The early exit control intentionally returns 77 before explicit node close.
+
+### Typed services
+
+Select `client` or `server` for a service root. With alias `Sum`, create
+`Sum_client(node, "add")` and call `Sum_call(ep, request, ms)`. Use
+`answer.value` only when `answer.status == 0`. For concurrent calls,
+use `Sum_begin` and pass each pending value to `Sum_wait` once. Requests
+have independent native clients. A local deadline (1–30000 ms) gives -110
+and leaves the remote outcome unknown. There is no automatic retry.
+
+Use `Sum_server(node, "add")` and `Sum_take(ep, ms)` on the server.
+For status zero, read the request from `value` and pass `right` to
+`Sum_reply(ep, right, response)`. A failed field check preserves the
+right. A successful handoff to the executor consumes it once. No delivery
+receipt is implied. `Sum_abandon(right)` withdraws this service and drains
+outstanding requests. Handle a failed take explicitly and rebind if needed.
+
+A service allows four unfinished request tasks. The fifth trips withdrawal.
+rclrs 0.8.0 BasicExecutor releases an unanswered callback without retaining
+its pending future when it registers no waker. Recheck this behavior before
+upgrading. The saturation test observes every task drop and graph removal
+before closing the node. Unanswered clients apply their own deadlines.
+
+Prepare in a clean Humble overlay on isolated loopback. Set A, CARGO_TARGET_DIR,
+TMPDIR and ROS_LOG_DIR as above. Use a dedicated build cache for the overlay.
+
+```bash
+export AUTO_ROS_SDK="$PWD/tools" SERVICE_CONTROLS="$A/svc-controls"
+colcon --log-base "$A/idl-log" build --paths fixtures/record_interfaces \
+  --build-base "$A/idl-build" --install-base "$A/idl-install"
+source "$A/idl-install/setup.bash"
+cp -r fixtures/auto_services "$A/services"
+python3 -m auto_ros2.endpoints init "$A/services"
+colcon --log-base "$A/svc-log" build --paths "$A/services" \
+  --build-base "$A/svc-build" --install-base "$A/svc-install"
+export SERVICE_INSTALL="$A/svc-install/auto_services"
+bash tools/prepare-service-capacity
+python3 tools/prepare-service-errors
+bash tools/prepare-service-ports
+python3 tools/check-typed-services
+```
+
+Select `--case V-01` through `--case V-04` for saturation, the client,
+the server or cancellation and restart respectively.

@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Compile explicitly against the same project shim and Cargo artifacts.
+set -euo pipefail
+src=${SERVICE_INSTALL:?}/share/auto_services/auto
+out=${SERVICE_CONTROLS:?}
+mkdir -p "$out"
+cp tests/service_ports.rs "$out/"
+export ROS_BINDINGS=$src/bindings.rs
+digest=$(sha256sum "$src/endpoints.json" | cut -d' ' -f1)
+deps=$CARGO_TARGET_DIR/projects/$digest/debug/deps
+args=()
+for dep in auto_ros2 ros_env async_std rclrs; do
+  args+=(--extern "$dep=$(ls "$deps"/lib"$dep"-*.rlib)")
+done
+source tools/host-artifacts.sh
+cmp "$src/ros-host" "$CARGO_TARGET_DIR/debug/ros-host"
+for dep in ace_av_core ace_foreign_contract; do
+  path=$(host_rlib "$dep")
+  args+=(--extern "$dep=$path")
+done
+IFS=: read -ra paths <<< "$LD_LIBRARY_PATH"
+for path in "${paths[@]}"; do args+=(-L "native=$path"); done
+"$src/ros-host" shim "$src/provider.rs" "$(cat "$src/rustc-id")" "$src/libauto_ros_provider.so" "$out/lib.rs"
+echo 'mod service_ports;' >> "$out/lib.rs"
+rustc --edition=2021 --test -L "dependency=$deps" -L "dependency=$CARGO_TARGET_DIR/debug/deps" \
+  "${args[@]}" "$out/lib.rs" -o "$out/test-ports"
+echo "$digest" > "$out/ports.id"
+sha256sum tests/service_ports.rs "$out/test-ports" > "$out/ports.sha256"

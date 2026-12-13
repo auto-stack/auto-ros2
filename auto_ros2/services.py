@@ -44,7 +44,7 @@ fn {alias}_wait(ep {ep}, pending {alias}_Pending) {result} {{
     if pending.node != ep.node || pending.endpoint != ep.key {{ return {result}(-12, {blank}) }}
     if pending.key < 1 {{ return {result}(pending.key, {blank}) }}
     let ticket = {op}_wait(ep.node, ep.key, pending.key).wait
-{topics.decode(op, result, blank)}{reads}    let msg = {args}
+{topics.decode(result, blank)}{reads}    let msg = {args}
     let status = {op}_check(ep.node, key)
     view_close(ticket)
     if status != 0 {{ return {result}(status, {blank}) }}
@@ -81,7 +81,7 @@ def server(alias, slot, record, records):
 type {result} {{ status int; value {msg}_Request; right {right} }}
 fn {alias}_take(ep {ep}, ms int) {result} {{
     let ticket = {op}_wait(ep.node, ep.key, ms).wait
-{topics.decode(op, result, blank)}{reads}    let msg = {args}
+{topics.decode(result, blank)}{reads}    let msg = {args}
     let status = {op}_check(ep.node, key)
     if status != 0 {{
         view_close(ticket)

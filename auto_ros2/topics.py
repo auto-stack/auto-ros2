@@ -175,7 +175,7 @@ fn {alias}_dropped(ep {ep}) int {{
 }}
 fn {alias}_receive(ep {ep}, ms int) {result} {{
     let ticket = {op}_wait(ep.node, ep.key, ms).wait
-{decode(op, result, blank)}{reads}    let msg = {args}
+{decode(result, blank)}{reads}    let msg = {args}
     let status = {op}_check(ep.node, key)
     view_close(ticket)
     if status != 0 {{ return {result}(status, {blank}) }}
@@ -219,8 +219,7 @@ def reader(records, key, message, spec, op, ty, result, blank):
     return measure_fn, args, reads, rust
 
 
-
-def decode(op, result, blank):
+def decode(result, blank):
     return f"""    let key = view_at(ticket, 0) + view_at(ticket, 1) * 256 + view_at(ticket, 2) * 65536 + view_at(ticket, 3) * 16777216
     if view_at(ticket, 4) != 0 {{
         view_close(ticket)

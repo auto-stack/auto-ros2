@@ -146,3 +146,16 @@ def server():
                     if kind is Describe:
                         assert (response.text, list(response.echoed.cells)) == ("原生!", [0, -1, 42])
         print("AV A2R sum=42,-12,4294967296 Empty=1 Describe=1")
+
+def isolation():
+    import hashlib
+    root = Path(os.environ["SERVICE_CONTROLS"])
+    app = Path(os.environ["SERVICE_INSTALL"]) / "share/auto_services/auto"
+    assert (root / "ports.id").read_text().strip() == hashlib.sha256(
+        (app / "endpoints.json").read_bytes()).hexdigest()
+    subprocess.run(["sha256sum", "-c", "--quiet", root / "ports.sha256"], cwd=SDK,
+                   check=True, timeout=2)
+    result = subprocess.run([root / "test-ports", "--exact", "service_ports::isolation"],
+                            timeout=6, check=True, capture_output=True, text=True)
+    assert "1 passed" in result.stdout and "service_ports::isolation ... ok" in result.stdout
+    print(result.stdout)
