@@ -182,7 +182,14 @@ fn isolation() {
         let d = ros_c0_start(new, missing);
         assert_eq!(ros_c0_field0(new, d, 1), 0);
         assert_eq!(ros_c0_field1(new, d, 2), 0);
-        ros_c0_submit(new, d, missing, ms)
+        let result = ros_c0_submit(new, d, missing, ms);
+        if result < 1 {
+            // Match the generated submit wrapper. Admission failure precedes
+            // ownership transfer, so the unsent draft still belongs to us.
+            assert_eq!(ros_release(new, d), 0);
+            assert_eq!(ros_release(new, d), -12);
+        }
+        result
     };
     let mut pending: Vec<_> = (0..64).map(|_| begin(30000)).collect();
     assert!(pending.iter().all(|k| *k > 0));
