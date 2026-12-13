@@ -62,8 +62,8 @@ mod services {
                 let result = value.and_then(|response| {
                     let lease = account.reserve(measure(&response)?)?;
                     Ok(Reading {
-                        message: Box::new(response),
-                        _hold: lease,
+                        message: Arc::new(response),
+                        _hold: Arc::new(lease),
                         right: None,
                     })
                 });
@@ -125,8 +125,8 @@ mod services {
         with(node, |s| {
             s.get::<Host<S>>(key)?;
             s.put(Reading {
-                message: Box::new(msg),
-                _hold: hold,
+                message: Arc::new(msg),
+                _hold: Arc::new(hold),
                 right: Some(Box::new(right)),
             })
         })
@@ -153,7 +153,9 @@ mod services {
                 .unwrap()
                 .downcast::<Reply<S>>()
                 .unwrap();
-            s.put(*right)
+            let issued = s.put(*right)?;
+            payload::finish(s, key, true);
+            Ok(issued)
         }))
     }
     pub(super) fn abandon<S: ServiceIDL>(node: i32, target: i32, right: i32) -> i32 {

@@ -8,16 +8,16 @@ mod actions {
     };
     use auto_ros2::action::{run, Admission, Command, Exchange};
     use rclrs::{ActionIDL, MessageIDL};
-    use std::{borrow::Cow, sync::atomic::AtomicBool};
+    use std::sync::atomic::AtomicBool;
 
     type Raw<M> = <M as MessageIDL>::RmwMsg;
     type Check<M> = fn(&Raw<M>) -> Result<usize>;
     fn packet<M: MessageIDL>(account: &Account, msg: M, check: Check<M>) -> Result<Reading> {
-        let raw = M::into_rmw_message(Cow::Owned(msg)).into_owned();
+        let raw = auto_ros2::shared::packet(msg);
         let hold = account.reserve(check(&raw)?)?;
         Ok(Reading {
-            message: Box::new(raw),
-            _hold: hold,
+            message: raw,
+            _hold: Arc::new(hold),
             right: None,
         })
     }
@@ -38,7 +38,9 @@ mod actions {
                 return Err(Failure::WrongSession);
             }
             let (_, right) = *v.right.take().unwrap().downcast::<(i32, T)>().unwrap();
-            s.put(right)
+            let issued = s.put(right)?;
+            payload::finish(s, key, true);
+            Ok(issued)
         }))
     }
     pub(super) type Caller<A> = Arc<Actions<A>>;
@@ -148,8 +150,8 @@ mod actions {
         with(node, |s| {
             s.get::<Caller<A>>(ep)?;
             s.put(Reading {
-                message: Box::new(uuid),
-                _hold: hold,
+                message: Arc::new(uuid),
+                _hold: Arc::new(hold),
                 right: Some(Box::new((ep, remote))),
             })
         })

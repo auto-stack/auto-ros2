@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "interfaces": [
+    {
+      "type": "sensor_msgs/msg/Image",
+      "as": "Photo",
+      "roles": [
+        "publisher",
+        "subscription"
+      ]
+    },
+    {
+      "type": "sensor_msgs/msg/PointCloud2",
+      "as": "Points",
+      "roles": [
+        "publisher",
+        "subscription"
+      ]
+    },
+    {
+      "type": "payload_interfaces/msg/Nested",
+      "as": "Sample",
+      "roles": [
+        "publisher",
+        "subscription"
+      ]
+    },
+    {
+      "type": "payload_interfaces/srv/Exchange",
+      "as": "Exchange",
+      "roles": [
+        "client",
+        "server"
+      ]
+    },
+    {
+      "type": "payload_interfaces/action/Observe",
+      "as": "Observe",
+      "roles": [
+        "client",
+        "server"
+      ]
+    },
+    {
+      "type": "payload_interfaces/msg/Small",
+      "as": "Small",
+      "roles": [
+        "publisher",
+        "subscription"
+      ]
+    }
+  ]
+}

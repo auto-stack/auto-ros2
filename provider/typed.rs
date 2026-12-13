@@ -6,7 +6,8 @@ mod typed {
     // part of the downcast, so even identical records from two packages differ.
     pub(super) struct Write<T> {
         endpoint: i32,
-        next: usize,
+        pub(super) next: usize,
+        pub(super) moves: Vec<payload::Move<T>>,
         columns: columns::Columns,
         used: usize,
         pub(super) message: T,
@@ -27,6 +28,7 @@ mod typed {
             s.put(Write {
                 endpoint,
                 next: 0,
+                moves: Vec::new(),
                 columns: Default::default(),
                 used: 0,
                 message: T::default(),
@@ -110,7 +112,7 @@ mod typed {
         }))
     }
 
-    pub(super) fn take_write<T: Send + 'static>(
+    pub(super) fn take_write<T: Send + Sync + 'static>(
         s: &mut NodeState,
         key: i32,
         endpoint: i32,
@@ -120,7 +122,9 @@ mod typed {
         if pending.endpoint != endpoint || pending.next != count {
             return Err(Failure::WrongSession);
         }
-        s.take::<Write<T>>(key)
+        let mut w = s.take::<Write<T>>(key)?;
+        payload::transfer(s, &mut w)?;
+        Ok(w)
     }
 
     pub(super) fn match_output<T: rclrs::MessageIDL>(node: i32, key: i32, ms: i32) -> Result<i32> {
@@ -159,8 +163,8 @@ mod typed {
     }
 
     pub(super) struct Reading {
-        pub(super) message: Resource,
-        pub(super) _hold: Hold,
+        pub(super) message: Arc<SharedRecord>,
+        pub(super) _hold: Arc<Hold>,
         pub(super) right: Option<Resource>,
     }
 
@@ -194,8 +198,8 @@ mod typed {
             let item = measure(&message).and_then(|size| {
                 let hold = account.reserve(size)?;
                 Ok(Reading {
-                    message: Box::new(message),
-                    _hold: hold,
+                    message: Arc::new(message),
+                    _hold: Arc::new(hold),
                     right: None,
                 })
             });
@@ -258,7 +262,9 @@ mod typed {
         if let Some(t) = ticket.filter(|t| t.key > 0) {
             let state = nodes().lock().unwrap().get(&t.node).cloned();
             if let Some(state) = state {
-                state.lock().unwrap().items.remove(&t.key);
+                let mut s = state.lock().unwrap();
+                payload::finish(&mut s, t.key, false);
+                s.items.remove(&t.key);
             }
         }
     }

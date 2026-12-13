@@ -144,6 +144,10 @@ def defaults(key, suffix, spec):
     name = auto_name(key) + ("_" + suffix if suffix else "")
     args, lines = [], [f"fn {name}_default() {name} {{"]
     for i, f in enumerate(spec["fields"]):
+        if f["representation"] == "view":
+            ty = "Ros" + PAYLOAD.get(key, "Numeric") + "View"
+            args.append(f"{ty}(0u64, 0u64, 0u64, 0u64)")
+            continue
         if f["shape"] == "value":
             args.append(default_value(f))
             continue

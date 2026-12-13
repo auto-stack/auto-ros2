@@ -23,6 +23,9 @@ def event(op, params, body, record=False):
 def emit(alias, slot, record, records, role):
     client = role == "client"
     ty, raw, key = record["rust"], topics.native(record), record["key"]
+    if any(f["representation"] == "view" for spec in record["parts"].values()
+           for f in topics.leaves(records, spec)):
+        ty = "auto_ros2::shared::Native<" + ty + ">"
     msg = schema.auto_name(key)
     ep = f"{alias}_{role}_Endpoint"
     op = f"ros_a{slot}"

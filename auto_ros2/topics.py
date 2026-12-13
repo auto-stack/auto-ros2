@@ -1,5 +1,5 @@
 """Emit source and checked shim input from the very same typed field list."""
-from . import schema
+from . import schema, payloads
 from .columns import Collection, join
 
 
@@ -51,14 +51,14 @@ def operand(f):
 PAIR = "node: i32, key: i32"
 
 
-def leaves(records, spec, prefix=""):
+def leaves(records, spec, prefix="", owner=""):
     """One stable order for both halves of a part, with qualified field paths."""
     for f in spec["fields"]:
         path = prefix + f["name"]
         if f["shape"] != "value" or f["type"] in schema.SCALAR:
-            yield dict(f, name=path)
+            yield dict(f, name=path, owner=owner)
         else:
-            yield from leaves(records, records[f["type"]]["parts"][""], path + ".")
+            yield from leaves(records, records[f["type"]]["parts"][""], path + ".", f["type"])
 
 
 def construct(records, name, spec, values):
@@ -77,7 +77,7 @@ def publisher(alias, slot, record, records):
     ty = native(record)
     message = schema.auto_name(key)
     spec = record["parts"][""]
-    fields = list(leaves(records, spec))
+    fields = list(leaves(records, spec, owner=key.split(".")[0]))
     op = f"ros_p{slot}"
     ep = alias + "_publisher_Endpoint"
     rust = ffi(op + "_start", PAIR, f"begin_write::<{ty}>(node, key)")
@@ -99,15 +99,22 @@ fn {alias}_publish(ep {ep}, msg {message}) int {{
 
 
 def writer(records, key, spec, op, ty):
-    fields = list(leaves(records, spec))
+    fields = list(leaves(records, spec, owner=key.split(".")[0]))
     auto, rust = "", ""
     steps = []
-    if any(f["shape"] != "value" for f in fields):
+    if any(f["shape"] != "value" and f["representation"] != "view" for f in fields):
         auto += "    var used = 0\n"
     for index, f in enumerate(fields):
         path = key + "." + f["name"]
         setter = f"{op}_field{index}"
-        if f["shape"] != "value":
+        if f["representation"] == "view":
+            view = "msg." + f["name"]
+            op_view = "ros_" + payloads.kind(f).lower()
+            auto += f"""    if {view}.generation != ep.node.as(u64) || {op_view}_valid({view}) != 0 {{ return -12 }}
+"""
+            call = f"{setter}(ep.node, draft, {view}.owner.as(int))"
+            rust += ffi(setter, PAIR + ", owner: i32", payloads.setter(ty, index, key, f))
+        elif f["shape"] != "value":
             col = Collection(records, key, f, index)
             pre, writes, call, shim = col.writer(op, ty, ffi, PAIR)
             auto += pre
@@ -186,12 +193,29 @@ fn {alias}_receive(ep {ep}, ms int) {result} {{
 
 
 def reader(records, key, message, spec, op, ty, result, blank):
-    fields = list(leaves(records, spec))
+    fields = list(leaves(records, spec, owner=key.split(".")[0]))
     rust = ffi(op + "_check", PAIR, f"code(read::<{ty}, _>(node, key, |_| 0))")
+    if any(f["representation"] == "view" for f in fields):
+        rust = ffi(op + "_check", PAIR, f"payload::checked::<{ty}>(node, key)")
     measure, values, reads = [], [], ""
-    if any(f["shape"] != "value" for f in fields):
+    if any(f["shape"] != "value" and f["representation"] != "view" for f in fields):
         measure.append("let mut used = 0;")
     for i, f in enumerate(fields):
+        if f["representation"] == "view":
+            name = f"{op}_get{i}"
+            rust += ffi(name, PAIR, payloads.getter(ty, key, f))
+            reads += f"""    let v{i} = {name}(ep.node, key)
+    if v{i} < 1 {{
+        view_close(ticket)
+        return {result}(v{i}, {blank})
+    }}
+"""
+            values.append(f"ros_{payloads.kind(f).lower()}_view(ep.node, v{i})")
+            data = "msg." + f["name"]
+            measure.append(payloads.validate(key, f, data))
+            if f["shape"] != "fixed":
+                measure.append(f"size = size.checked_add(std::mem::size_of_val(&{data}[..])).ok_or(Failure::ResourceLimit)?;")
+            continue
         if f["shape"] != "value":
             col = Collection(records, key, f, i)
             code, shim = col.reader(op, ty, ffi, PAIR, result, blank)

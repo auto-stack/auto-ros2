@@ -110,12 +110,9 @@ def residency():
     records = schema.resolve([key])
     for role in ("publisher", "subscription"):
         root = {"type": key, "as": "Blob", "roles": [role]}
-        try:
-            endpoints.operations({"interfaces": [root]}, records)
-        except ValueError as error:
-            assert "record_interfaces/msg/Blob.msg.values view" in str(error)
-        else:
-            raise AssertionError("numeric view became an ordinary sequence")
+        rows, auto, rust = endpoints.operations({"interfaces": [root]}, records)
+        assert rows[0]["parts"][""]["fields"][0]["representation"] == "view"
+        assert "RosNumericView" in auto and "payload::" in rust and "List<f32>" not in auto
     runtime = Path(os.environ["RECORD_INSTALL"]) / "share/auto_records/auto"
     for name in ("provider.rs", "endpoints.rs", "endpoints.at"):
         source = (runtime / name).read_text().lower()
@@ -130,4 +127,4 @@ def residency():
         result = subprocess.run([prefix / "lib/auto_records" / ("early_" + backend)],
                                 cwd=prefix, capture_output=True, text=True, timeout=5)
         assert result.returncode == 77, (backend, result.returncode, result.stderr)
-    print("two drafts 64 MiB next=-34 partial reads released live=0 view declined")
+    print("two drafts 64 MiB next=-34 partial reads released live=0 view separated")

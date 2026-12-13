@@ -69,6 +69,7 @@ pub struct Metrics {
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 pub struct Hold {
+    adopted: Vec<Arc<Hold>>,
     epoch: Arc<Epoch>,
     size: usize,
     metrics: Arc<Metrics>,
@@ -84,6 +85,7 @@ impl Hold {
         live.1 += size;
         metrics.accepted.fetch_add(1, Relaxed);
         Ok(Self {
+            adopted: Vec::new(),
             epoch: epoch.clone(),
             size,
             metrics: metrics.clone(),
@@ -122,6 +124,13 @@ impl Account {
 }
 
 impl Hold {
+    /// A final message can own multiple already charged field buffers.
+    pub fn adopt(&mut self, other: Arc<Hold>) {
+        self.adopted.push(other)
+    }
+    pub fn charged(&self) -> usize {
+        self.size
+    }
     /// Charge before allocating variable-width storage for this record.
     pub fn grow(&mut self, bytes: usize) -> Result<()> {
         let mut live = self.epoch.resident.lock().unwrap();
@@ -477,5 +486,25 @@ impl Frame<Image> {
             .encoded_bytes
             .fetch_add(out.len(), Relaxed);
         Ok(out)
+    }
+}
+
+pub type SharedRecord = dyn std::any::Any + Send + Sync;
+
+// Only primitive ROS numeric lanes are admitted. They have no padding and
+// every byte pattern represents a value, including floating point NaNs.
+mod lane {
+    pub trait Sealed {}
+    macro_rules! numbers { ($($t:ty),*) => { $(impl Sealed for $t {})* }; }
+    numbers!(u8, i8, u16, i16, u32, i32, u64, i64, f32, f64);
+}
+pub fn bytes_of<T: lane::Sealed>(items: &[T]) -> &[u8] {
+    // SAFETY: sealed padding-free primitives, same borrow and byte extent.
+    unsafe { std::slice::from_raw_parts(items.as_ptr().cast(), std::mem::size_of_val(items)) }
+}
+pub fn bytes_of_mut<T: lane::Sealed>(items: &mut [T]) -> &mut [u8] {
+    // SAFETY: unique slice, sealed primitives accept every bit pattern.
+    unsafe {
+        std::slice::from_raw_parts_mut(items.as_mut_ptr().cast(), std::mem::size_of_val(items))
     }
 }

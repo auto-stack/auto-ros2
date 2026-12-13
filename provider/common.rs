@@ -16,6 +16,8 @@ mod schema {
 }
 struct NodeState {
     session: Session,
+    #[cfg(not(feature = "legacy"))]
+    payload: Arc<Metrics>,
     items: HashMap<i32, Resource>,
     #[cfg(feature = "legacy")]
     meter: Arc<Metrics>,
@@ -229,6 +231,8 @@ pub fn ros_open(name: &str, namespace: &str) -> i32 {
             Arc::new(Mutex::new(NodeState {
                 session,
                 items: HashMap::new(),
+                #[cfg(not(feature = "legacy"))]
+                payload: Arc::default(),
                 #[cfg(feature = "legacy")]
                 meter: Arc::default(),
             })),
@@ -248,7 +252,8 @@ pub fn ros_close(ctx: i64, port: u64, node: i32, ms: i32) -> i32 {
             #[cfg(feature = "legacy")]
             s.items.clear();
             #[cfg(not(feature = "legacy"))]
-            s.items.retain(|_, value| value.is::<Reading>());
+            s.items
+                .retain(|_, value| value.is::<Reading>() || value.is::<payload::Lease>());
             s.session.close(t)?;
         }
         nodes().lock().unwrap().remove(&node);
@@ -259,7 +264,7 @@ pub fn ros_close(ctx: i64, port: u64, node: i32, ms: i32) -> i32 {
 pub fn ros_release(node: i32, key: i32) -> i32 {
     code(with(node, |s| {
         #[cfg(not(feature = "legacy"))]
-        if s.get::<Reading>(key).is_ok() {
+        if s.get::<Reading>(key).is_ok() || s.get::<payload::Lease>(key).is_ok() {
             return Err(Failure::WrongSession);
         }
         s.items.remove(&key).ok_or(Failure::WrongSession)?;

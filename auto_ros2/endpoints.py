@@ -10,7 +10,7 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 
-from . import schema as model, actions, services, topics
+from . import schema as model, actions, services, topics, payloads
 
 SDK = Path(__file__).resolve().parents[1]
 ROLES = {"msg": ("publisher", "subscription"),
@@ -192,11 +192,17 @@ def check_lock(project, lock, mode):
 
 def operations(lock, records):
     rows, arms, functions = [], [], []
+    kinds = set()
+    def check(key, spec, nested=False):
+        for f in spec["fields"]:
+            if f["representation"] == "view" and (nested or f.get("type") not in model.SCALAR):
+                raise ValueError(f"unsupported-operation: {key}.{f['name']} view in repeated records")
+            if "/" in f["type"]:
+                check(key + "." + f["name"], records[f["type"]]["parts"][""],
+                      nested or f["shape"] != "value")
     for k, r in records.items():
-        for suffix, spec in r["parts"].items():
-            for f in spec["fields"]:
-                if f["representation"] == "view":
-                    raise ValueError(f"unsupported-operation: {k}.{suffix or 'msg'}.{f['name']} view")
+        for part, spec in r["parts"].items():
+            check(k + "." + (part or "msg"), spec)
     auto = [model.defaults(k, suffix, spec) for k, r in records.items()
             for suffix, spec in r["parts"].items()]
     for root in lock["interfaces"]:
@@ -204,6 +210,11 @@ def operations(lock, records):
         record = records[key]
         for role in root["roles"]:
             slot = len(rows)
+            helpers, payload_rust, types, methods = payloads.adapters(
+                records, record, alias, role, slot, topics.leaves, topics.native, topics.ffi, topics.PAIR)
+            auto.append(helpers)
+            functions.append(payload_rust)
+            kinds.update(types)
             if key.split("/")[1] == "action":
                 arm, body, shim = actions.emit(alias, slot, record, records, role)
                 ops = actions.OPS[role]
@@ -213,7 +224,7 @@ def operations(lock, records):
                 arm, body, shim = emit(alias, slot, record, records)
             if "/msg/" not in key:
                 rows.append(dict(slot=slot, type=key, role=role, alias=alias,
-                                 operations=["bind", *ops],
+                                 operations=["bind", *ops, *methods],
                                  identity=record["identity"], parts=record["parts"]))
                 auto.append(body)
                 functions.append(shim)
@@ -221,7 +232,7 @@ def operations(lock, records):
                 continue
             if key.split("/")[1] != "msg":
                 raise ValueError(f"unsupported-operation: {key} {role}")
-            ops = ["bind"]
+            ops = ["bind", *methods]
             rows.append(dict(slot=slot, type=key, role=role, alias=alias, operations=ops,
                              identity=record["identity"], parts=record["parts"]))
             ty = topics.native(record)
@@ -263,6 +274,15 @@ pub fn ros_bind_depth(node: i32, name: &str, slot: i32, flags: i32, depth: i32) 
     }))
 }
 """
+    if kinds:
+        common, shims = payloads.common(kinds, topics.ffi)
+        auto.insert(0, common)
+        functions.append(shims)
+    names = set()
+    for symbol in re.findall(r"^(?:type|fn) (\w+)", "".join(auto), re.M):
+        if symbol in names:
+            raise ValueError(f"conflicting name {symbol}")
+        names.add(symbol)
     return rows, "".join(auto), rust + "".join(functions)
 
 
