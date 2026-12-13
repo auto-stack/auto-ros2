@@ -5,7 +5,22 @@
       "type": "example_interfaces/srv/AddTwoInts",
       "as": "Sum",
       "roles": [
-        "client"
+        "client",
+        "server"
+      ]
+    },
+    {
+      "type": "record_interfaces/srv/Describe",
+      "as": "Describe",
+      "roles": [
+        "server"
+      ]
+    },
+    {
+      "type": "std_srvs/srv/Empty",
+      "as": "Ping",
+      "roles": [
+        "server"
       ]
     }
   ]

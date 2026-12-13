@@ -49,7 +49,10 @@ def generated_names(alias, roles):
         for suffix in ("", "_Endpoint", "_with_depth"):
             yield f"{alias}_{role}{suffix}"
         if role == "client":
-            for suffix in ("begin", "wait", "call", "submit", "Response", "Pending"):
+            for suffix in ("begin", "wait", "call", "submit", "Answer", "Pending"):
+                yield f"{alias}_{suffix}"
+        if role == "server":
+            for suffix in ("Right", "Incoming", "take", "reply", "abandon"):
                 yield f"{alias}_{suffix}"
         if role == "publisher":
             yield alias + "_publish"
@@ -197,10 +200,12 @@ def operations(lock, records):
         record = records[key]
         for role in root["roles"]:
             slot = len(rows)
-            if key.split("/")[1] == "srv" and role == "client":
-                arm, body, shim = services.client(alias, slot, record, records)
+            if key.split("/")[1] == "srv":
+                emit, ops = ((services.client, ["begin", "wait", "call"]) if role == "client"
+                             else (services.server, ["take", "reply", "abandon"]))
+                arm, body, shim = emit(alias, slot, record, records)
                 rows.append(dict(slot=slot, type=key, role=role, alias=alias,
-                                 operations=["bind", "begin", "wait", "call"],
+                                 operations=["bind", *ops],
                                  identity=record["identity"], parts=record["parts"]))
                 auto.append(body)
                 functions.append(shim)

@@ -36,7 +36,11 @@ impl Drop for Task {
     }
 }
 
-type Channel<S> = Sender<(<S as ServiceIDL>::Response, Hold)>;
+type Channel<S> = Sender<(
+    <S as ServiceIDL>::Response,
+    Hold,
+    std::sync::mpsc::SyncSender<()>,
+)>;
 struct State<S: ServiceIDL> {
     endpoint: Option<Service<S>>,
     queue: VecDeque<(u64, S::Request, Hold)>,
@@ -122,11 +126,18 @@ impl<S: ServiceIDL> Server<S> {
         }
         let mut s = self.state.lock().unwrap();
         let tx = s.waiting.remove(&right.id).ok_or(Failure::Disconnected)?;
-        if tx.try_send((value, hold)).is_err() {
+        let (accepted, ack) = std::sync::mpsc::sync_channel(1);
+        if tx.try_send((value, hold, accepted)).is_err() {
             s.stop(Failure::Disconnected);
             return Err(Failure::Disconnected);
         }
-        Ok(())
+        drop(s);
+        // The executor must have taken the value before the application
+        // may close its session. This confirms local handoff, not delivery.
+        ack.recv_timeout(Duration::from_secs(1)).map_err(|_| {
+            self.state.lock().unwrap().stop(Failure::Disconnected);
+            Failure::Disconnected
+        })
     }
 }
 
@@ -175,7 +186,8 @@ impl Session {
                     }
                     async move {
                         let _task = task;
-                        if let Ok((response, _hold)) = rx.recv().await {
+                        if let Ok((response, _hold, accepted)) = rx.recv().await {
+                            let _ = accepted.try_send(());
                             return response;
                         }
                         // rclrs 0.8 BasicExecutor retains a pending Task only via

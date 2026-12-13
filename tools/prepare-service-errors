@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+"""Require the real scheduler checker to reject both nominal substitutions."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from auto_ros2 import application
+
+base = Path(os.environ["SERVICE_INSTALL"]) / "share/auto_services/auto"
+dest = Path(os.environ["SERVICE_CONTROLS"])
+dest.mkdir(exist_ok=True)
+src = (base / "server.at").read_text()
+head = src[:src.index("task Listener")]
+controls = {}
+for label, value in [
+    ("segment", "Ros_example_interfaces_srv_AddTwoInts_Request_default()"),
+    ("service", "Ros_std_srvs_srv_Empty_Response_default()"),
+]:
+    bad = dest / (label + ".at")
+    bad.write_text(head + """task Listener {
+    on { n int -> { reply(n) } }
+}
+fn main() int {
+""" + f"""    let ep = Sum_server(1, "sum")
+    let q = Sum_take(ep, 100)
+    return Sum_reply(ep, q.right, {value})
+}}
+""")
+    cmd = application.host(base, "a2r", bad) + [dest / label]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    print(label, proc.returncode, proc.stderr[:600])
+    if not proc.returncode or "source.type-mismatch" not in proc.stderr:
+        sys.exit("expected source rejection")
+    controls[label] = proc.stderr
+controls["source"] = hashlib.sha256(src.encode()).hexdigest()
+(dest / "errors.json").write_text(json.dumps(controls))

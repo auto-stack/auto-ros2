@@ -1,0 +1,35 @@
+task Listener {
+    on {
+        n int -> { reply(n + 1) }
+    }
+}
+fn main() int {
+    let node = ros_open("responder", "/svc")
+    let ep = Sum_server(node, "calculate")
+    let other = Sum_server(node, "other")
+    let ping = Ping_server(node, "ping")
+    let detail = Describe_server(node, "describe")
+    var count = 0
+    for (count < 3) {
+        let event = Sum_take(ep, 2200)
+        if event.status != 0 { return 20 }
+        let response = Ros_example_interfaces_srv_AddTwoInts_Response(event.value.a + event.value.b)
+        if Sum_reply(other, event.right, response) != -12 { return 21 }
+        if Sum_reply(ep, event.right, response) != 0 { return 22 }
+        if Sum_reply(ep, event.right, response) != -12 { return 23 }
+        count = count + 1
+    }
+    let empty = Ping_take(ping, 2000)
+    if empty.status != 0 { return 24 }
+    if Ping_reply(ping, empty.right, Ros_std_srvs_srv_Empty_Response_default()) != 0 { return 25 }
+    let req = Describe_take(detail, 2000)
+    if req.status != 0 { return 26 }
+    let invalid = Ros_record_interfaces_srv_Describe_Response("01234567890123456", req.value.row)
+    if Describe_reply(detail, req.right, invalid) != -34 { return 27 }
+    let name = req.value.label + "!"
+    let valid = Ros_record_interfaces_srv_Describe_Response(name, req.value.row)
+    if Describe_reply(detail, req.right, valid) != 0 { return 28 }
+    if ros_bytes(node) != 0 || ros_live(node) != 0 { return 29 }
+    let status = ros_close(node, 1000).wait
+    return status
+}

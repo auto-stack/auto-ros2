@@ -21,7 +21,7 @@ def client(alias, slot, record, records):
     op, ep = f"ros_c{slot}", alias + "_client_Endpoint"
     n = len(list(topics.leaves(records, req)))
     writes, setters = topics.writer(records, key + ".Request", req, op, ty + "_Request")
-    result = alias + "_Response"
+    result = alias + "_Answer"
     blank = msg + "_Response_default()"
     measure, args, reads, getters = topics.reader(
         records, key + ".Response", msg + "_Response", res, op, ty + "_Response", result, blank)
@@ -56,3 +56,52 @@ fn {alias}_call(ep {ep}, msg {msg}_Request, ms int) {result} {{
 }}
 """
     return f"services::client::<{ty}>(s, name)", auto, rust + setters + getters
+
+def server(alias, slot, record, records):
+    ty = topics.native(record)
+    key = record["key"]
+    msg = schema.auto_name(key)
+    req, res = record["parts"]["Request"], record["parts"]["Response"]
+    op, ep = f"ros_h{slot}", alias + "_server_Endpoint"
+    n = len(list(topics.leaves(records, res)))
+    writes, setters = topics.writer(records, key + ".Response", res, op, ty + "_Response")
+    result, right = alias + "_Incoming", alias + "_Right"
+    blank = f"{msg}_Request_default(), {right}(0, 0, 0)"
+    measure, args, reads, getters = topics.reader(
+        records, key + ".Request", msg + "_Request", req, op, ty + "_Request", result, blank)
+    rust = ffi(op + "_wait", PAIR + ", ms: i32",
+               f"event(Completion::Record(node), ctx, port, move || services::take::<{ty}>(node, key, ms))",
+               None)
+    rust += ffi(op + "_claim", PAIR + ", target: i32",
+                f"services::claim::<{ty}>(node, key, target)")
+    rust += ffi(op + "_start", PAIR, f"start::<{ty}_Response, services::Host<{ty}>>(node, key)")
+    rust += ffi(op + "_send", PAIR + ", target: i32, right: i32",
+                f"services::respond::<{ty}>(node, key, target, right, {n})")
+    auto = endpoint(alias, "server", slot) + f"""type {right} {{ node int; endpoint int; key int }}
+type {result} {{ status int; value {msg}_Request; right {right} }}
+fn {alias}_take(ep {ep}, ms int) {result} {{
+    let ticket = {op}_wait(ep.node, ep.key, ms).wait
+{topics.decode(op, result, blank)}{reads}    let msg = {args}
+    let status = {op}_check(ep.node, key)
+    if status != 0 {{
+        view_close(ticket)
+        return {result}(status, {blank})
+    }}
+    let key2 = {op}_claim(ep.node, key, ep.key)
+    view_close(ticket)
+    if key2 < 1 {{ return {result}(key2, {blank}) }}
+    return {result}(0, msg, {right}(ep.node, ep.key, key2))
+}}
+fn {alias}_abandon(right {right}) int {{
+    return ros_release(right.node, right.key)
+}}
+fn {alias}_reply(ep {ep}, right {right}, msg {msg}_Response) int {{
+    if right.node != ep.node || right.endpoint != ep.key {{ return -12 }}
+{writes}    let sent = {op}_send(ep.node, draft, ep.key, right.key)
+    if sent != 0 {{
+        let freed = ros_release(ep.node, draft)
+    }}
+    return sent
+}}
+"""
+    return f"services::serve::<{ty}>(s, name, {measure})", auto, rust + setters + getters

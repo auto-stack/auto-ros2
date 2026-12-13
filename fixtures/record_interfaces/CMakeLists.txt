@@ -8,6 +8,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/Blob.msg"
   "msg/Envelope.msg"
   "msg/Row.msg"
+  "srv/Describe.srv"
   "msg/Widths.msg"
   DEPENDENCIES geometry_msgs)
 ament_export_dependencies(rosidl_default_runtime)

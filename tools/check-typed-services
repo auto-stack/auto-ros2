@@ -14,8 +14,8 @@ sys.path[:0] = [str(SDK), str(SDK / "tests")]
 
 def main():
     started = time.monotonic()
-    from typed_services import capacity, client
-    cases = {"V-01": capacity, "V-02": client}
+    from typed_services import capacity, client, server
+    cases = {"V-01": capacity, "V-02": client, "V-03": server}
     parser = argparse.ArgumentParser()
     parser.add_argument("--case", choices=cases)
     arg = parser.parse_args()

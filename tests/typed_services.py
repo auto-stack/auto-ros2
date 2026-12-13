@@ -109,3 +109,40 @@ def client():
             print("AV A2R 6 calls each, reverse four, late before fresh, no retry")
         finally:
             server.destroy_node()
+
+def server():
+    import hashlib
+    import json
+    from project_peer import BACKENDS, peer
+    from record_interfaces.srv import Describe
+    from record_interfaces.msg import Row
+    from std_srvs.srv import Empty
+
+    controls = Path(os.environ["SERVICE_CONTROLS"])
+    source = Path(os.environ["SERVICE_INSTALL"]) / "share/auto_services/auto/server.at"
+    errors = json.loads((controls / "errors.json").read_text())
+    assert hashlib.sha256(source.read_bytes()).hexdigest() == errors.pop("source")
+    assert set(errors) == {"segment", "service"}
+    assert all("source.type-mismatch" in reason for reason in errors.values())
+    with peer(os.environ["SERVICE_INSTALL"], "auto_services", "server", "svc") as (node, launch, spin):
+        for b in BACKENDS:
+            launch(b, "calculate", "ping", "describe", "other")
+        for name, kind, samples in [
+            ("calculate", Add, [Add.Request(a=a, b=b)
+                               for a, b in [(41, 1), (-17, 5), (4294967295, 1)]]),
+            ("ping", Empty, [Empty.Request()]),
+            ("describe", Describe, [Describe.Request(label="原生", row=Row(cells=[0, -1, 42]))]),
+        ]:
+            clients = [node.create_client(kind, f"/svc/{name}_{b}") for b in BACKENDS]
+            spin(lambda: all(c.service_is_ready() for c in clients))
+            for request in samples:
+                jobs = [c.call_async(request) for c in clients]
+                spin(lambda: all(job.done() for job in jobs))
+                for job in jobs:
+                    response = job.result()
+                    assert type(response) is kind.Response
+                    if kind is Add:
+                        assert response.sum == request.a + request.b
+                    if kind is Describe:
+                        assert (response.text, list(response.echoed.cells)) == ("原生!", [0, -1, 42])
+        print("AV A2R sum=42,-12,4294967296 Empty=1 Describe=1")
