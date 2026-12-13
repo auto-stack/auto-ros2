@@ -172,16 +172,109 @@ fn lifetime() {
     assert_eq!(ros_v_drop(n, handle, 1, 5), -12);
     assert_eq!(ros_v_drop(n, handle, 1, 6), 0);
     let a = with(n, |s| Ok(s.session.account())).unwrap();
-    let count: Vec<_> = (2..256).map(|_| a.reserve(1).unwrap()).collect();
+    // Synchronize two contenders for the final charge. The winner holds
+    // its reservation until both attempts have returned.
+    let race = || {
+        let gate = std::sync::Barrier::new(3);
+        let results = std::thread::scope(|scope| {
+            let go = || {
+                gate.wait();
+                a.reserve(1)
+            };
+            let x = scope.spawn(go);
+            let y = scope.spawn(go);
+            gate.wait();
+            [x.join().unwrap(), y.join().unwrap()]
+        });
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+        assert_eq!(
+            results
+                .iter()
+                .filter(|r| matches!(r, Err(Failure::ResourceLimit)))
+                .count(),
+            1
+        );
+        results
+    };
+    let count: Vec<_> = (2..255).map(|_| a.reserve(1).unwrap()).collect();
+    let winner = race();
     assert_eq!(ros_live(n), 256);
     assert_eq!(ros_v2_msg_new0(n, 1), -34);
     assert_eq!(ros_v_retain(n, copy, 2), -34);
+    drop(winner);
     drop(count);
-    let fill = a.reserve((64 << 20) - ros_bytes(n) as usize).unwrap();
+    let fill = a.reserve((64 << 20) - ros_bytes(n) as usize - 1).unwrap();
+    let winner = race();
     assert_eq!(ros_bytes(n), 64 << 20);
     assert_eq!(ros_v2_msg_new0(n, 1), -34);
     assert_eq!(ros_v_retain(n, copy, 2), -34);
+    drop(winner);
     drop(fill);
+    assert_eq!(ros_live(n), 2);
+
+    let client = ros_bind(n, "observe", 0, 1);
+    let server = ros_bind(n, "observe", 1, 1);
+    assert!(client > 0 && server > 0);
+    let field = ros_v0_goal_new0(n, 1);
+    let d = ros_a0_goal_start(n, client);
+    assert_eq!(ros_a0_goal_field0(n, d, field), 0);
+    let submit = || {
+        let p = ports.register_event("begin");
+        assert_eq!(ros_a0_begin(ctx, p, n, d, client, 1200), 0);
+        p
+    };
+    let take = |ms| {
+        let p = ports.register_event("take");
+        assert_eq!(ros_a1_take_wait(ctx, p, n, server, ms), 0);
+        p
+    };
+    // No goal can be sent if even its UUID cannot be held.
+    let fill = a.reserve((64 << 20) - ros_bytes(n) as usize - 15).unwrap();
+    let (v, err) = decode(&host, submit());
+    assert_eq!(err, -34);
+    host.views().close(v).unwrap();
+    drop(fill);
+    let (v, missing) = decode(&host, take(90));
+    assert_eq!(missing, -110);
+    host.views().close(v).unwrap();
+    assert_eq!(ros_v_write(n, field, 0, &[0, 0, 128, 63]), 0);
+    let p = take(1400);
+    let begin = submit();
+    let (v, k) = decode(&host, p);
+    assert!(k > 0, "{k}");
+    let right = ros_a1_claim(n, k, server);
+    host.views().close(v).unwrap();
+    let p = ports.register_event("accept");
+    assert_eq!(ros_a1_accept(ctx, p, n, right, server), 0);
+    assert_eq!(scalar(&host, p), 0);
+    let (v, k) = decode(&host, begin);
+    let goal = ros_a0_claim(n, k, client);
+    assert!(goal > 0);
+    host.views().close(v).unwrap();
+    let d = ros_a1_result_start(n, server);
+    let result = ros_v1_result_new0(n, 1);
+    assert_eq!(ros_v_write(n, result, 0, &[0, 0, 0, 64]), 0);
+    assert_eq!(ros_a1_result_field0(n, d, result), 0);
+    let p = ports.register_event("finish");
+    assert_eq!(ros_a1_result_succeed(ctx, p, n, d, server, right), 0);
+    assert_eq!(scalar(&host, p), 0);
+    let p = ports.register_event("result");
+    assert_eq!(ros_a0_result_wait(ctx, p, n, goal, client, 1200), 0);
+    let (v, k) = decode(&host, p);
+    assert_eq!(ros_a0_status(n, k), 4);
+    let weak = with(n, |s| Ok(Arc::downgrade(&s.get::<Reading>(k)?.message))).unwrap();
+    let read = ros_a0_result_get0(n, k);
+    assert_eq!(ros_a0_result_check(n, k), 0);
+    host.views().close(v).unwrap();
+    assert_eq!(ros_v_read(n, read, 0, &mut bytes), 0);
+    assert_eq!(bytes, [0, 0, 0, 64]);
+    assert!(weak.upgrade().is_some());
+    assert_eq!(ros_live(n), 3);
+    assert_eq!(ros_v_release(n, read), 0);
+    assert_eq!(ros_live(n), 2);
+    assert!(weak.upgrade().is_none());
+    assert!(!ros_a0_uuid(n, goal, client).is_empty());
+    assert_eq!(ros_a0_release(n, goal, client), 0);
     let state = nodes().lock().unwrap().get(&n).unwrap().clone();
     assert_eq!(close(&host, n), -16);
     assert_eq!(ros_v_read(n, shared, 0, &mut bytes), -1);

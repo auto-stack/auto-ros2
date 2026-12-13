@@ -195,6 +195,10 @@ def operations(lock, records):
     kinds = set()
     def check(key, spec, nested=False):
         for f in spec["fields"]:
+            # Inline arrays cannot move from a field owner into a new
+            # native record without moving the actual payload bytes.
+            if f["representation"] == "view" and f.get("shape") == "fixed":
+                raise ValueError(f"unsupported-operation: {key}.{f['name']} inline fixed view")
             if f["representation"] == "view" and (nested or f.get("type") not in model.SCALAR):
                 raise ValueError(f"unsupported-operation: {key}.{f['name']} view in repeated records")
             if "/" in f["type"]:

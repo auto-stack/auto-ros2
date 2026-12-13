@@ -50,7 +50,7 @@ mod actions {
         feedback: Receiver<Result<Reading>>,
         dropped: Arc<AtomicUsize>,
         cancel: rclrs::CancellationClient<A>,
-        result: rclrs::ResultClient<A>,
+        result: Option<rclrs::ResultClient<A>>,
         pending: Arc<AtomicBool>,
         pump: Option<async_std::task::JoinHandle<()>>,
         waits: Option<Sender<()>>,
@@ -100,9 +100,10 @@ mod actions {
         check: Check<A::Feedback>,
     ) -> Result<i32> {
         let limit = budget(ms)?;
-        let (client, draft, account) = with(node, |s| {
+        let (client, hold, draft, account) = with(node, |s| {
             Ok((
                 s.get::<Caller<A>>(ep)?.clone(),
+                s.session.account().reserve(16)?,
                 take_write::<Raw<A::Goal>>(s, key, ep, count)?,
                 s.session.account(),
             ))
@@ -114,7 +115,6 @@ mod actions {
         let (tx, feedback) = bounded(4);
         let dropped = Arc::new(AtomicUsize::new(0));
         let lost = dropped.clone();
-        let hold = account.reserve(16)?;
         let (waits, drained) = bounded(1);
         let mut remote = Remote::<A> {
             pump: None,
@@ -126,7 +126,7 @@ mod actions {
             feedback,
             dropped,
             cancel: client.cancellation,
-            result: client.result,
+            result: Some(client.result),
             pending: Arc::default(),
         };
         // Drain the native receiver independently. Never enqueue status or
@@ -223,11 +223,12 @@ mod actions {
         let t = budget(ms)?;
         let (out, busy, account, quit, wait) = with(n, |s| {
             let g = remote::<A>(s, k, ep)?;
+            let result = g.result.as_ref().ok_or(Failure::WrongSession)?;
             if g.pending.swap(true, AcqRel) {
                 return Err(Failure::WrongSession);
             }
             Ok((
-                g.result.clone(),
+                result.clone(),
                 g.pending.clone(),
                 s.session.account(),
                 g.quit.clone(),
@@ -245,7 +246,17 @@ mod actions {
                 remote::<A>(s, k, ep)?;
                 let mut value = packet::<A::Result>(&account, msg, check)?;
                 value.right = Some(Box::new(status as i32));
-                s.put(value)
+                let ticket = s.put(value)?;
+                // Drop the shared native outcome with the last reader.
+                // Insertion failures above keep the original future retryable.
+                let goal = s
+                    .items
+                    .get_mut(&k)
+                    .unwrap()
+                    .downcast_mut::<Remote<A>>()
+                    .unwrap();
+                goal.result.take();
+                Ok(ticket)
             })
         })();
         if answer.is_err() {

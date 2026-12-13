@@ -437,8 +437,9 @@ uses four consecutive domain IDs, starting at `ROS_DOMAIN_ID`.
 A generated `RosImageView`, `RosCloudView` or `RosNumericView` carries the
 owner key, node generation, offset (zero) and byte length. Representation
 follows the declaration. Image and PointCloud2 always expose data this way.
-Eligible numeric blocks starting at a declared bound of 65,536 elements
-use views even for a short sample. Repeated records containing views are
+Eligible numeric sequences starting at a declared bound of 65,536 elements
+use views even for a short sample. Large inline fixed arrays cannot retain
+their address at handoff. They and repeated records containing views are
 rejected at generation with the field path.
 
 * Inspect blocks using `ros_v_read(node, key, byte_offset, dst.mut)` with

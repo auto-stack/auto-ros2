@@ -43,14 +43,12 @@ def validate(key, f, data):
 
 def allocate(ty, key, f):
     path = f["name"]
-    if f["shape"] == "fixed":
-        guard = f"len != {f['size']}"
-        extra, init = "0", "|_, _| {}"
-    else:
-        guard = f'len < 0 || len > {f["size"] or 67108864}'
-        extra = f"len as usize * std::mem::size_of::<{schema.SCALAR[f['type']]}>()"
-        seq = ("Sequence" if not f["size"] else "BoundedSequence")
-        init = f"|m,n| m.{path} = rclrs::rosidl_runtime_rs::{seq}::new(n)"
+    if f["shape"] != "sequence":
+        raise ValueError(f"unsupported-operation: {key}.{path} expected a sequence view")
+    guard = f'len < 0 || len > {f["size"] or 67108864}'
+    extra = f"len as usize * std::mem::size_of::<{schema.SCALAR[f['type']]}>()"
+    seq = ("Sequence" if not f["size"] else "BoundedSequence")
+    init = f"|m,n| m.{path} = rclrs::rosidl_runtime_rs::{seq}::new(n)"
     return (f'if {guard} {{ return -34; }}\n    '
             f'payload::create::<{ty}>(node, len, "{key}.{path}", {tag(f)}, {extra}, '
             f'{init}, {access(ty, f)})')

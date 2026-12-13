@@ -26,6 +26,15 @@ def layout():
     for name, size, rep in (("Packet", 65536, "view"), ("Small", 65535, "value")):
         f = schemas["payload_interfaces/msg/" + name]["parts"][""]["fields"][0]
         assert (f["size"], f["representation"]) == (size, rep)
+    packet = schemas["payload_interfaces/msg/Packet"]["parts"][""]["fields"][0]
+    packet["shape"] = "fixed"
+    try:
+        endpoints.operations({"interfaces": []}, schemas)
+    except ValueError as e:
+        assert "values inline fixed view" in str(e)
+    else:
+        raise AssertionError("inline payload silently moved during handoff")
+    packet["shape"] = "sequence"
     unsupported = {"shape": "sequence", "type": "payload_interfaces/msg/Packet",
                    "name": "samples", "representation": "value"}
     schemas["payload_interfaces/msg/Small"]["parts"][""]["fields"] = [unsupported]
