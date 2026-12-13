@@ -1,0 +1,47 @@
+task Listener {
+    on {
+        n int -> { reply(n + 1) }
+    }
+}
+fn pair(x int) List<int> {
+    var v = List<int>.new()
+    v.push(0)
+    v.push(x)
+    return v
+}
+fn main() int {
+    let n = ros_open("worker", "/act")
+    let a = Fib_server(n, "example")
+    let b = Tutorial_server(n, "tutorial")
+    let no = Fib_take(a, 2400)
+    if no.status != 0 || no.value.order != -1 { return 10 }
+    if Fib_reject(no.right) != 0 || Fib_accept(no.right) != -12 { return 11 }
+    let first = Fib_take(a, 2200)
+    if first.status != 0 || first.value.order != 4 { return 12 }
+    if Fib_accept(first.right) != 0 || Fib_accept(first.right) != -12 { return 13 }
+    let fb = Ros_example_interfaces_action_Fibonacci_Feedback(pair(4))
+    if Fib_publish_feedback(a, first.right, fb) != 0 { return 14 }
+    let other = Tutorial_take(b, 2200)
+    if other.status != 0 || other.value.order != 6 { return 15 }
+    if Tutorial_accept(other.right) != 0 { return 16 }
+    let update = Ros_action_tutorials_interfaces_action_Fibonacci_Feedback(pair(6))
+    if Tutorial_publish_feedback(b, other.right, update) != 0 { return 17 }
+    let success = Ros_example_interfaces_action_Fibonacci_Result(pair(40))
+    if Fib_succeed(a, first.right, success) != 0 { return 18 }
+    if Fib_abort(a, first.right, success) != -12 { return 19 }
+    if Fib_publish_feedback(a, first.right, fb) != -12 { return 20 }
+    let next = Fib_take(a, 2200)
+    if next.status != 0 || next.value.order != 9 { return 21 }
+    if Fib_accept(next.right) != 0 { return 22 }
+    if Tutorial_cancelling(other.right) != 1 { return 23 }
+    let stop = Ros_action_tutorials_interfaces_action_Fibonacci_Result(pair(60))
+    if Tutorial_cancelled(b, other.right, stop) != 0 { return 24 }
+    if Tutorial_cancelled(b, other.right, stop) != -12 { return 25 }
+    let fail = Ros_example_interfaces_action_Fibonacci_Result(pair(90))
+    if Fib_abort(a, next.right, fail) != 0 { return 26 }
+    let drain = Fib_take(a, 2200)
+    if drain.status != 0 || drain.value.order != -2 { return 27 }
+    if Fib_reject(drain.right) != 0 { return 28 }
+    if ros_live(n) != 0 || ros_bytes(n) != 0 { return 29 }
+    return ros_close(n, 1000).wait
+}

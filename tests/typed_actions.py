@@ -126,3 +126,59 @@ def client():
         spin(lambda: len(completed) == 12)
         assert len(active) == len(ids) == 12 and len(cancelled) == 4 and len(rejected) == 2
     print("12 unique UUIDs, interleaved prefixes, abort, reject, cancel accepted and denied, late + fresh")
+
+
+def server():
+    from rclpy.action import ActionClient
+    from example_interfaces.action import Fibonacci as Example
+    from action_tutorials_interfaces.action import Fibonacci as Tutorial
+
+    with peer(INSTALL, PACKAGE, "server", "act", isolate_namespace=True) as (node, launch, spin):
+        clients = {}
+        for b in BACKENDS:
+            clients[b] = (ActionClient(node, Example, f"/act/{b}/example"),
+                          ActionClient(node, Tutorial, f"/act/{b}/tutorial"))
+            launch(b)
+
+        def get(f):
+            spin(f.done)
+            return f.result()
+
+        for b in reversed(BACKENDS):
+            a, t = clients[b]
+            spin(lambda: a.server_is_ready() and t.server_is_ready())
+            updates = []
+
+            def request(x):
+                return get(a.send_goal_async(Example.Goal(order=x),
+                                             feedback_callback=lambda m: updates.append(
+                                                 (bytes(m.goal_id.uuid), list(m.feedback.sequence)))))
+
+            assert not request(-1).accepted
+            running = request(4)
+            assert running.accepted
+            spin(lambda: len(updates) == 1)
+            assert not request(5).accepted
+            last = running.get_result_async()
+            second = get(t.send_goal_async(Tutorial.Goal(order=6),
+                         feedback_callback=lambda m: updates.append(
+                             (bytes(m.goal_id.uuid), list(m.feedback.partial_sequence)))))
+            assert second.accepted
+            spin(lambda: len(updates) == 2)
+            done = get(last)
+            assert done.status == 4 and list(done.result.sequence) == [0, 40]
+            stop = second.get_result_async()
+            ack = get(second.cancel_goal_async())
+            assert ack.return_code == 0
+            assert [bytes(i.goal_id.uuid) for i in ack.goals_canceling] == [bytes(second.goal_id.uuid)]
+            third = request(9)
+            assert third.accepted
+            fail = get(third.get_result_async())
+            cancelled = get(stop)
+            assert fail.status == 6 and list(fail.result.sequence) == [0, 90]
+            assert cancelled.status == 5 and list(cancelled.result.sequence) == [0, 60]
+            assert not request(-2).accepted
+            assert updates == [(bytes(running.goal_id.uuid), [0, 4]), (bytes(second.goal_id.uuid), [0, 6])]
+            a.destroy()
+            t.destroy()
+    print("AV A2R policy rejection, busy, 4/5/6 once, feedback UUIDs, stale rights")
