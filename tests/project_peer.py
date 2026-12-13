@@ -15,7 +15,7 @@ SDK = Path(__file__).resolve().parents[1]
 
 
 @contextlib.contextmanager
-def peer(prefix, package, app, namespace):
+def peer(prefix, package, app, namespace, *, exit_timeout=2):
     prefix = Path(prefix).resolve(strict=True)
     root = prefix / "share" / package / "auto"
     contract = json.loads((root / "endpoints.json").read_bytes())
@@ -49,7 +49,7 @@ def peer(prefix, package, app, namespace):
     try:
         yield node, launch, spin
         assert set(procs) == set(BACKENDS)
-        spin(lambda: all(p.poll() is not None for p in procs.values()), 2)
+        spin(lambda: all(p.poll() is not None for p in procs.values()), exit_timeout)
         assert [p.wait() for p in procs.values()] == [0, 0]
     finally:
         for p in procs.values():

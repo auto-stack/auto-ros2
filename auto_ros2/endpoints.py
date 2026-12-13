@@ -10,7 +10,7 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 
-from . import schema as model, services, topics
+from . import schema as model, actions, services, topics
 
 SDK = Path(__file__).resolve().parents[1]
 ROLES = {"msg": ("publisher", "subscription"),
@@ -44,10 +44,14 @@ def fields(obj, path, allowed):
     return result
 
 
-def generated_names(alias, roles):
+def generated_names(alias, roles, key):
     for role in roles:
         for suffix in ("", "_Endpoint", "_with_depth"):
             yield f"{alias}_{role}{suffix}"
+        if "/action/" in key:
+            for suffix in actions.names(role):
+                yield f"{alias}_{suffix}"
+            continue
         if role == "client":
             for suffix in ("begin", "wait", "call", "submit", "Answer", "Pending"):
                 yield f"{alias}_{suffix}"
@@ -94,7 +98,7 @@ def selection(project, locations=None):
         if (type(roles) is not list or not roles or any(r not in ROLES[kind] for r in roles)
                 or len(set(roles)) != len(roles)):
             raise ValueError(f"{loc}.roles: invalid or repeated role")
-        for name in [key, alias, *generated_names(alias, roles)]:
+        for name in [key, alias, *generated_names(alias, roles, key)]:
             if name in names:
                 raise ValueError(f"{loc}: conflicting name {name} with {names[name]}")
             names[name] = loc
@@ -150,7 +154,7 @@ def describe(project):
     names = set(declared) | {"RosI16", "RosU16", "RosNumericView", "RosCloudView", "RosImageView"}
     for root in roots:
         key, alias = root["type"], root["as"]
-        for name in [alias, *generated_names(alias, root["roles"])]:
+        for name in [alias, *generated_names(alias, root["roles"], root["type"])]:
             if name in names and name != model.auto_name(key):
                 raise ValueError(f"{locations[key]} {key}: {name} conflicts with {declared.get(name, 'SDK')}")
     native = native_inputs(records)
@@ -200,10 +204,14 @@ def operations(lock, records):
         record = records[key]
         for role in root["roles"]:
             slot = len(rows)
-            if key.split("/")[1] == "srv":
+            if key.split("/")[1] == "action":
+                arm, body, shim = actions.emit(alias, slot, record, records, role)
+                ops = actions.OPS[role]
+            elif key.split("/")[1] == "srv":
                 emit, ops = ((services.client, ["begin", "wait", "call"]) if role == "client"
                              else (services.server, ["take", "reply", "abandon"]))
                 arm, body, shim = emit(alias, slot, record, records)
+            if "/msg/" not in key:
                 rows.append(dict(slot=slot, type=key, role=role, alias=alias,
                                  operations=["bind", *ops],
                                  identity=record["identity"], parts=record["parts"]))

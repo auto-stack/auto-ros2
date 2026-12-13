@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+"""Require the real scheduler checker to reject all three nominal substitutions."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from auto_ros2 import application
+
+base = Path(os.environ["ACTION_INSTALL"]) / "share/auto_actions/auto"
+dest = Path(os.environ["ACTION_CONTROLS"])
+dest.mkdir(exist_ok=True)
+src = (base / "identity.at").read_text()
+head = src[:src.index("task Listener")]
+controls = {}
+for label, expr in [
+    ("goal", 'Fib_start(Fib_client(1, "a"), Ros_action_tutorials_interfaces_action_Fibonacci_Goal_default(), 100)'),
+    ("feedback", "Fib_publish_feedback(ep, q.right, Ros_action_tutorials_interfaces_action_Fibonacci_Feedback_default())"),
+    ("result", "Fib_succeed(ep, q.right, Ros_action_tutorials_interfaces_action_Fibonacci_Result_default())"),
+    ("segment", "Fib_succeed(ep, q.right, Ros_example_interfaces_action_Fibonacci_Feedback_default())"),
+]:
+    bad = dest / (label + ".at")
+    bad.write_text(head + """task Listener {
+    on { n int -> { reply(n) } }
+}
+fn main() int {
+""" + f"""    let ep = Fib_server(1, "fib")
+    let q = Fib_take(ep, 100)
+    let out = {expr}\n    return 0
+}}
+""")
+    cmd = application.host(base, "a2r", bad) + [dest / label]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    print(label, proc.returncode, proc.stderr[:600])
+    if not proc.returncode or "source.type-mismatch" not in proc.stderr:
+        sys.exit("expected source rejection")
+    controls[label] = proc.stderr
+controls["source"] = hashlib.sha256(src.encode()).hexdigest()
+(dest / "errors.json").write_text(json.dumps(controls))

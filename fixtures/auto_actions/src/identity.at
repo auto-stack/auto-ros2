@@ -1,0 +1,14 @@
+task Listener {
+    on {
+        n int -> { reply(n + 1) }
+    }
+}
+fn main() int {
+    let n = ros_open("identity", "/act")
+    let c = Fib_client(n, "example")
+    let s = Fib_server(n, "example")
+    let t = Tutorial_client(n, "tutorial")
+    let u = Tutorial_server(n, "tutorial")
+    if c.key < 1 || s.key < 1 || t.key < 1 || u.key < 1 { return 10 }
+    return ros_close(n, 1000).wait
+}

@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "interfaces": [
+    {
+      "type": "example_interfaces/action/Fibonacci",
+      "as": "Fib",
+      "roles": [
+        "client",
+        "server"
+      ]
+    },
+    {
+      "type": "action_tutorials_interfaces/action/Fibonacci",
+      "as": "Tutorial",
+      "roles": [
+        "client",
+        "server"
+      ]
+    }
+  ]
+}

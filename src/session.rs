@@ -479,6 +479,11 @@ impl<A: ActionIDL> Actions<A> {
     }
 }
 impl<A: ActionIDL> Goal<A> {
+    /// Split feedback, cancellation and result work for a single admitted UUID.
+    pub fn into_client(self) -> GoalClient<A> {
+        self.client
+    }
+
     pub async fn feedback(&mut self, budget: Duration) -> Result<A::Feedback> {
         self.epoch.check()?;
         let value = timeout(budget, self.client.feedback.recv())
