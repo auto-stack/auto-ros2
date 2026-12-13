@@ -1,0 +1,77 @@
+task Listener {
+    on {
+        n int -> { reply(n + 1) }
+    }
+}
+fn packet(n int, key int, lo int, hi int) Ros_payload_interfaces_msg_Packet {
+    var block = List<int>.new()
+    block.push(0)
+    block.push(0)
+    block.push(lo)
+    block.push(hi)
+    let rc = ros_v_write(n, key, 0, block)
+    if rc != 0 { return Ros_payload_interfaces_msg_Packet_default() }
+    return Ros_payload_interfaces_msg_Packet(ros_numeric_view(n, key))
+}
+fn verify(n int, key int, lo int, hi int) int {
+    var block = List<int>.new()
+    for (block.len() < 4) { block.push(0) }
+    let rc = ros_v_read(n, key, 0, block.mut)
+    if rc != 0 { return rc }
+    if block.get(0) != 0 || block.get(1) != 0 || block.get(2) != lo || block.get(3) != hi { return -74 }
+    return 0
+}
+fn consume(n int, v RosNumericView, lo int, hi int) int {
+    if ros_numeric_valid(v) != 0 || v.length != 4u64 { return -74 }
+    let k = v.owner.as(int)
+    if verify(n, k, lo, hi) != 0 { return -74 }
+    return ros_numeric_release(v)
+}
+fn main() int {
+    let n = ros_open("roles", "/pay")
+    let a = Sample_subscription(n, "input", 1)
+    let b = Sample_publisher(n, "output", 1)
+    let c = Exchange_client(n, "external")
+    let s = Exchange_server(n, "internal")
+    let x = Observe_client(n, "native")
+    let y = Observe_server(n, "local")
+    if Sample_wait_match(b, 1700) < 1 { return 10 }
+    let sample = Sample_receive(a, 1700)
+    if sample.status != 0 { return 11 }
+    let orig = sample.value.packet.values
+    let old = orig.owner.as(int)
+    let held = ros_numeric_retain(orig, 0)
+    if held < 1 || ros_numeric_release(orig) != 0 { return 12 }
+    if verify(n, old, 128, 63) != -12 { return 13 }
+    let k = Exchange_new_request_packet_values(n, 1)
+    let replydata = Exchange_call(c, Ros_payload_interfaces_srv_Exchange_Request(packet(n, k, 0, 64)), 1600)
+    if replydata.status != 0 || consume(n, replydata.value.packet.values, 64, 64) != 0 { return 14 }
+    if verify(n, held, 128, 63) != 0 || Sample_forward(b, held) != 0 { return 15 }
+    if ros_v_release(n, held) != 0 { return 16 }
+    let incoming = Exchange_take(s, 1700)
+    if incoming.status != 0 || consume(n, incoming.value.packet.values, 128, 64) != 0 { return 17 }
+    let j = Exchange_new_response_packet_values(n, 1)
+    let answer = Ros_payload_interfaces_srv_Exchange_Response(packet(n, j, 160, 64))
+    if Exchange_reply(s, incoming.right, answer) != 0 { return 18 }
+    let g = Observe_new_goal_packet_values(n, 1)
+    let job = Observe_start(x, Ros_payload_interfaces_action_Observe_Goal(packet(n, g, 192, 64)), 1700)
+    if job.key < 1 { return 19 }
+    let step = Observe_feedback(job, 1500)
+    if step.status != 0 || consume(n, step.value.packet.values, 224, 64) != 0 { return 20 }
+    let terminal = Observe_result(job, 1500)
+    if terminal.status != 0 || terminal.terminal != 4 { return 21 }
+    if consume(n, terminal.value.packet.values, 0, 65) != 0 || Observe_release(job) != 0 { return 22 }
+    let target = Observe_take(y, 1800)
+    if target.status != 0 || consume(n, target.value.packet.values, 16, 65) != 0 { return 23 }
+    if Observe_accept(target.right) != 0 { return 24 }
+    let f = Observe_new_feedback_packet_values(n, 1)
+    let progress = Ros_payload_interfaces_action_Observe_Feedback(packet(n, f, 32, 65))
+    if Observe_publish_feedback(y, target.right, progress) != 0 { return 25 }
+    let r = Observe_new_result_packet_values(n, 1)
+    let result = Ros_payload_interfaces_action_Observe_Result(packet(n, r, 48, 65))
+    if Observe_succeed(y, target.right, result) != 0 { return 26 }
+    let end = Sample_receive(a, 1700)
+    if end.status != 0 || consume(n, end.value.packet.values, 64, 65) != 0 { return 27 }
+    if ros_live(n) != 0 || ros_bytes(n) != 0 || ros_v_copies(n) != 0 { return 28 }
+    return ros_close(n, 1000).wait
+}

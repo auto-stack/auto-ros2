@@ -54,3 +54,66 @@ def layout():
         assert bytes(m.data) == bytes([0, 0, 0, 42, 0, 0])
     assert not bad
     print("AV A2R length=1/65536, stride + field + size rejected, corrected once")
+
+
+def roles():
+    from rclpy.action import ActionServer, ActionClient
+    from payload_interfaces.msg import Nested, Packet
+    from payload_interfaces.srv import Exchange
+    from payload_interfaces.action import Observe
+
+    def packet(x):
+        return Packet(values=[float(x)])
+
+    def read(msg):
+        return list(msg.packet.values)
+
+    with peer(INSTALL, PACKAGE, "roles", "pay", isolate_namespace=True) as (node, launch, spin):
+        def answer(request, response):
+            assert read(request) == [2]
+            response.packet = packet(3)
+            return response
+
+        def execute(handle):
+            assert read(handle.request) == [6]
+            handle.succeed()
+            return Observe.Result(packet=packet(8))
+
+        channels = {}
+        for b in BACKENDS:
+            root = "/pay/" + b
+            active, output = [], []
+            node.create_service(Exchange, root + "/external", answer)
+            node.create_subscription(Nested, root + "/output", output.append, 10)
+            server = ActionServer(node, Observe, root + "/native", execute,
+                                  handle_accepted_callback=active.append)
+            channels[b] = (node.create_publisher(Nested, root + "/input", 10),
+                           node.create_client(Exchange, root + "/internal"),
+                           ActionClient(node, Observe, root + "/local"), active, output, server)
+            launch(b)
+        for b in reversed(BACKENDS):
+            pub, svc, act, active, output, server = channels[b]
+            spin(lambda: pub.get_subscription_count() and svc.service_is_ready() and act.server_is_ready())
+            pub.publish(Nested(packet=packet(1)))
+            spin(lambda: len(output) == 1)
+            assert read(output[0]) == [1]
+            f = svc.call_async(Exchange.Request(packet=packet(4)))
+            spin(f.done)
+            assert read(f.result()) == [5]
+            spin(lambda: len(active) == 1)
+            ready = time.monotonic() + 0.05
+            spin(lambda: time.monotonic() >= ready)
+            active[0].publish_feedback(Observe.Feedback(packet=packet(7)))
+            ready = time.monotonic() + 0.03
+            spin(lambda: time.monotonic() >= ready)
+            active[0].execute()
+            updates = []
+            goal = act.send_goal_async(Observe.Goal(packet=packet(9)),
+                                       feedback_callback=lambda msg: updates.append(read(msg.feedback)))
+            spin(goal.done)
+            assert goal.result().accepted
+            result = goal.result().get_result_async()
+            spin(lambda: bool(updates) and result.done())
+            assert updates == [[10]] and result.result().status == 4 and read(result.result().result) == [11]
+            pub.publish(Nested(packet=packet(12)))
+    print("AV A2R 6 roles each, 12 distinct payloads, owner across wait, retired view rejected")
