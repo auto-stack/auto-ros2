@@ -51,6 +51,36 @@ mod actions {
         result: rclrs::ResultClient<A>,
         pending: Arc<AtomicBool>,
     }
+    impl<A: ActionIDL> Drop for Remote<A> {
+        fn drop(&mut self) {
+            self.feedback.close();
+        }
+    }
+    // Abandon native waits when the goal or its session is retired, even
+    // if neither the server nor DDS can deliver a final event.
+    fn watch<F: std::future::Future>(
+        n: i32,
+        k: i32,
+        limit: Duration,
+        future: F,
+    ) -> Result<F::Output> {
+        block_on(timeout(limit, async move {
+            let mut f = Box::pin(future);
+            loop {
+                if let Ok(v) = timeout(Duration::from_millis(5), f.as_mut()).await {
+                    return Ok(v);
+                }
+                with(n, |s| {
+                    if s.items.contains_key(&k) {
+                        Ok(())
+                    } else {
+                        Err(Failure::WrongSession)
+                    }
+                })?;
+            }
+        }))
+        .map_err(|_| Failure::DeadlineUnknown)?
+    }
     pub(super) fn begin<A: ActionIDL>(
         node: i32,
         key: i32,
@@ -155,7 +185,7 @@ mod actions {
                 .try_cancel()
                 .map_err(|e| Failure::Provider(e.to_string()))?)
         })?;
-        let ack = block_on(timeout(t, cancel)).map_err(|_| Failure::DeadlineUnknown)?;
+        let ack = watch(n, k, t, cancel)?;
         with(n, |s| {
             remote::<A>(s, k, ep)?;
             // Humble rclpy can return ERROR_NONE with an empty goals_canceling
@@ -178,10 +208,10 @@ mod actions {
             }
             Ok((g.result.clone(), g.pending.clone(), s.session.account()))
         })?;
-        let Ok((status, msg)) = block_on(timeout(t, out)) else {
+        let (status, msg) = watch(n, k, t, out).map_err(|e| {
             busy.store(false, Release);
-            return Err(Failure::DeadlineUnknown);
-        };
+            e
+        })?;
         if !matches!(status as i32, 4..=6) {
             return Err(Failure::Disconnected);
         }
@@ -207,6 +237,11 @@ mod actions {
         queue: Receiver<Result<Reading>>,
         identity: Arc<AtomicBool>,
         marker: std::marker::PhantomData<fn() -> A>,
+    }
+    impl<A: ActionIDL> Drop for Host<A> {
+        fn drop(&mut self) {
+            self.queue.close();
+        }
     }
     pub(super) struct Right<A: ActionIDL> {
         commands: Sender<Exchange<A>>,

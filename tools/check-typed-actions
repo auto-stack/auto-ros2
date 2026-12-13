@@ -22,6 +22,11 @@ def main():
     if not __debug__ or os.environ.get("ROS_LOCALHOST_ONLY") != "1":
         sys.exit("requires assertions and isolated loopback")
     if arg.case:
+        # Client and server legs deliberately use the same graph names.
+        domain = int(os.environ["ROS_DOMAIN_ID"]) + list(cases).index(arg.case)
+        if not 0 <= domain <= 101:
+            sys.exit("select a loopback domain block within 0..101")
+        os.environ["ROS_DOMAIN_ID"] = str(domain)
         cases = {arg.case: cases[arg.case]}
     print(f"select={len(cases)} discovery={time.monotonic()-started:.6f}", flush=True)
     def run(label):

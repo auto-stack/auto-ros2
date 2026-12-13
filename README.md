@@ -245,8 +245,8 @@ Native allocations before delivery and independent Auto values have their
 own lifetimes. ACE Foreign call/run budgets still apply.
 
 Ordinary scalar, text, nested and collection fields use the same Topic API. Inspect
-`operations` in endpoints.json. Actions and views require later
-generator stages. Existing `auto_lab` programs retain the v1 API.
+`operations` in endpoints.json. Action roles use the same records by segment.
+Payload views are checked separately. Existing `auto_lab` programs retain the v1 API.
 
 Run installed packages with the same ROS dependencies. A compiler and SDK
 sources are not needed at runtime. The CMake installer stages the runtime and managed launchers in the
@@ -385,3 +385,45 @@ Admission at capacity returns -34. Release unused keys with `ros_release`
 to stop local retention. A modified or foreign reply key fails ownership
 checks before withdrawal. Closing drains outstanding service tasks. Release
 any unclaimed ticket and retry close after -16.
+
+### Typed actions
+
+Select either action role or both. Each alias has nominal Goal, Feedback
+and Result records, even if two packages declare the same fields. For
+alias Fib, bind with `Fib_client(node, name)` and `Fib_server(node, name)`.
+
+* `Fib_start(client, goal, ms)` waits for admission. Check the returned
+  goal key before calling `Fib_uuid`, `Fib_feedback(g, ms)`,
+  `Fib_dropped(g)`, `Fib_cancel(g, ms)` or `Fib_result(g, ms)`.
+  A negative key is a local error or rejection (-13). A cancel receipt
+  is 1 when accepted, 0 when unconfirmed by the goal list, negative on
+  error. Wait for the actual terminal result. Only read the result when
+  status is 0. Terminal codes are 4 succeeded, 5 cancelled and 6 aborted.
+  A local -110 leaves the remote state unknown. Release with `Fib_release(g)`.
+* The SDK accepts four queued feedback packets per goal, dropping and
+  counting new arrivals at capacity. DDS queues and the upstream unbounded
+  rclrs 0.8 feedback receiver are outside this limit. The SDK drains it in
+  a separate task. Result and cancellation use their own native receivers.
+* `Fib_take(server, ms)` yields a pending right. Use `Fib_accept(right)`
+  or `Fib_reject(right)`. Busy servers reject additional goals. Use
+  `Fib_publish_feedback(server, right, feedback)` during execution.
+  `Fib_cancelling(right)` observes automatic cancellation acceptance.
+  End once with `Fib_succeed`, `Fib_abort` or, after cancellation acceptance,
+  `Fib_cancelled`, each taking server, right and result. Losing all rights
+  rejects pending goals or aborts accepted goals. End explicitly to supply
+  the intended result.
+
+Build from a clean Humble environment with the prepared project host and
+the same SDK tools directory as above. In an isolated loopback domain run
+
+```bash
+export ACTION_CONTROLS="$A/action-controls"
+cp -r fixtures/auto_actions "$A/actions"
+python3 -m auto_ros2.endpoints init "$A/actions"
+colcon --log-base "$A/act-log" build --paths "$A/actions" \
+  --build-base "$A/act-build" --install-base "$A/act-install"
+export ACTION_INSTALL="$A/act-install/auto_actions"
+python3 tools/prepare-action-errors
+bash tools/prepare-action-ports
+python3 tools/check-typed-actions
+```

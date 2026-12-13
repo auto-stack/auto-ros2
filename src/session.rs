@@ -466,7 +466,13 @@ impl<A: ActionIDL> Actions<A> {
             self.epoch.check()?;
             let request = client.try_request_goal(goal).map_err(ros)?;
             let id = *request.goal_id();
-            let client = request.await.ok_or(Failure::Rejected)?;
+            let mut request = Box::pin(request);
+            let client = loop {
+                self.epoch.check()?;
+                if let Ok(value) = timeout(Duration::from_millis(5), request.as_mut()).await {
+                    break value.ok_or(Failure::Rejected)?;
+                }
+            };
             self.epoch.check()?;
             Ok(Goal {
                 id,

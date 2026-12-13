@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import subprocess
 from pathlib import Path
 import tempfile
 import time
@@ -52,7 +53,7 @@ def client():
     from action_tutorials_interfaces.action import Fibonacci as Tutorial
 
     with peer(INSTALL, PACKAGE, "client", "act", isolate_namespace=True) as (node, launch, spin):
-        servers, ids, active, completed, cancelled, rejected = [], set(), {}, set(), set(), set()
+        servers, ids, active, completed, cancelled, rejected = {}, set(), {}, set(), set(), set()
 
         def install(b, name, kind):
             def goal(req):
@@ -89,9 +90,9 @@ def client():
                 data = {4: [0, 1, 1, 2, 3], 3: [31]}.get(k[1], [10 * k[1]])
                 return kind.Result(sequence=data)
 
-            servers.append(ActionServer(node, kind, f"/act/{b}/{name}", execute,
+            servers[b,name] = ActionServer(node, kind, f"/act/{b}/{name}", execute,
                                         goal_callback=goal, handle_accepted_callback=accepted,
-                                        cancel_callback=cancel, callback_group=ReentrantCallbackGroup()))
+                                        cancel_callback=cancel, callback_group=ReentrantCallbackGroup())
 
         def pause():
             until = time.monotonic() + 0.025
@@ -123,9 +124,12 @@ def client():
             active[b, 8].publish_feedback(Tutorial.Feedback(partial_sequence=[81]))
             pause()
             active[b, 8].execute()
+            spin(lambda: (b, 55) in active)
+            pause()
+            servers[b, "tutorial"].destroy()
         spin(lambda: len(completed) == 12)
-        assert len(active) == len(ids) == 12 and len(cancelled) == 4 and len(rejected) == 2
-    print("12 unique UUIDs, interleaved prefixes, abort, reject, cancel accepted and denied, late + fresh")
+        assert len(active) == len(ids) == 14 and len(cancelled) == 4 and len(rejected) == 2
+    print("14 unique UUIDs, 2 disconnected, interleaved prefixes, abort, reject, cancel accepted and denied, late + fresh")
 
 
 def server():
@@ -182,3 +186,17 @@ def server():
             a.destroy()
             t.destroy()
     print("AV A2R policy rejection, busy, 4/5/6 once, feedback UUIDs, stale rights")
+
+
+def isolation():
+    root = Path(os.environ["ACTION_CONTROLS"])
+    app = Path(os.environ["ACTION_INSTALL"]) / "share/auto_actions/auto"
+    assert (root / "ports.id").read_text().strip() == hashlib.sha256(
+        (app / "endpoints.json").read_bytes()).hexdigest()
+    subprocess.run(["sha256sum", "-c", "--quiet", root / "ports.sha256"], cwd=SDK,
+                   check=True, timeout=2)
+    result = subprocess.run([root / "test-ports", "--exact", "action_ports::isolation"],
+                            timeout=6, capture_output=True, text=True)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert "1 passed" in result.stdout and "action_ports::isolation ... ok" in result.stdout
+    print(result.stdout)

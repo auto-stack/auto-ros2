@@ -57,6 +57,11 @@ fn main() int {
     let last = Tutorial_result(fresh, 1100)
     if last.status != 0 || last.terminal != 4 || last.value.sequence.get(0) != 80 { return 29 }
     if Tutorial_release(fresh) != 0 { return 30 }
+    let gone = Tutorial_start(b, Ros_action_tutorials_interfaces_action_Fibonacci_Goal(55), 1100)
+    if gone.key < 1 { return 32 }
+    let unknown = Tutorial_result(gone, 220)
+    if unknown.status != -110 || unknown.terminal != 0 { return 33 }
+    if Tutorial_release(gone) != 0 { return 34 }
     if ros_live(n) != 0 || ros_bytes(n) != 0 { return 31 }
     return ros_close(n, 1000).wait
 }
