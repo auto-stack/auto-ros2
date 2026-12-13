@@ -1,0 +1,257 @@
+#!/usr/bin/env python3
+"""Verify a consumer created outside this repository after a source freeze."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import selectors
+import signal
+import subprocess
+import sys
+import time
+
+SDK = Path(__file__).resolve().parents[1]
+ROOT = Path(os.environ["EXTERNAL_ROOT"]).resolve()
+FREEZE = ROOT / "freeze.json"
+CASES = ("V-01", "V-02", "V-03", "V-04")
+BACKENDS = ("av", "a2r")
+ROLES = {"msg.publisher", "msg.subscription", "srv.client", "srv.server",
+         "action.client", "action.server"}
+
+
+def digest(p):
+    return sha256(p.read_bytes()).hexdigest()
+
+
+CONTENT = {}
+
+
+def identity():
+    files = [p for folder in ("auto_ros2", "src", "provider", "tools", "tests")
+             for p in (SDK / folder).rglob("*") if p.is_file() and
+             not {"target", "__pycache__"}.intersection(p.parts)]
+    files.extend([SDK / "Cargo.lock", SDK / "Cargo.toml"])
+    CONTENT.update({str(p.relative_to(SDK)): p.read_bytes() for p in sorted(files)})
+    hashes = {k: sha256(data).hexdigest() for k, data in CONTENT.items()}
+    return {"sdk": os.environ["SDK_COMMIT"], "ace": os.environ["ACE_TREE"],
+            "files": hashes, "runner": digest(Path(__file__)),
+            "toolchain": subprocess.check_output(["rustc", "-Vv"], text=True)}
+
+
+def execute(args, cwd, env, reason=None):
+    result = subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True, timeout=6)
+    if reason is None:
+        assert result.returncode == 0, (args, result.returncode, result.stdout[-500:], result.stderr[-800:])
+    else:
+        assert result.returncode and reason in result.stderr and not result.stdout, (
+            args, reason, result.returncode, result.stdout, result.stderr[-500:])
+    return result.stdout
+
+
+def selected(cases):
+    if not cases or set(cases) - set(CASES):
+        raise ValueError("empty or invalid selection")
+    return list(cases)
+
+
+def native(path):
+    if not path.is_file():
+        raise FileNotFoundError(path)
+    return [sys.executable, "-B", str(path)]
+
+
+def controls():
+    for fn, expected in [(lambda: selected([]), ValueError),
+                         (lambda: native(ROOT / "missing-peer.py"), FileNotFoundError),
+                         (lambda: execute([sys.executable, "-c", "raise SystemExit(19)"],
+                                          ROOT, os.environ), AssertionError)]:
+        try:
+            fn()
+        except expected:
+            continue
+        raise AssertionError("negative control accepted")
+    print("rejected empty, missing native peer, exit 19", flush=True)
+
+
+def environment(version, domain):
+    prefix = version / "ros" / IDL
+    app = version / "deploy" / PKG
+    env = {k: v for k, v in os.environ.items() if k.startswith(
+        ("ROS_", "RMW_", "LANG", "HOME", "TMPDIR", "AMENT_", "LD_LIBRARY_PATH", "PYTHON"))}
+    env.update(PATH="/opt/ros/humble/bin:/usr/bin:/bin", ROS_DOMAIN_ID=str(domain),
+               AMENT_PREFIX_PATH=f"{app}:{prefix}:/opt/ros/humble",
+               LD_LIBRARY_PATH=f"{prefix}/lib:" + env["LD_LIBRARY_PATH"],
+               PYTHONPATH=f"{prefix}/local/lib/python3.10/dist-packages:" + env["PYTHONPATH"])
+    assert all(all(x not in v for x in ("lab_interfaces", "auto_lab", str(SDK),
+                                         str(version / "build"))) for v in env.values())
+    return env
+
+
+def bundle(ver):
+    return ver / "deploy" / PKG / "share" / PKG / "auto"
+
+
+def audit(ver):
+    root = bundle(ver)
+    data = json.loads((root / "endpoints.json").read_bytes())
+    manifest = json.loads((root / "runtime.json").read_bytes())
+    assert manifest["abi"] == "ros2-humble.v2"
+    assert not (ver / "build").exists() and not (ver / "install").exists()
+    assert not list((ver / "app").rglob("*.rs"))
+    assert digest(root / "ros-host") == data["host"]
+    assert (ver / "app").stat().st_ctime_ns >= FREEZE.stat().st_ctime_ns
+    assert {p.name for p in (ver / "app/src").iterdir()} == {"probe.at", "exchange.at"}
+    for name, sha in data["inputs"].items():
+        assert sha256(CONTENT[name]).hexdigest() == sha, name
+    for source in (ver / "app/src").glob("*.at"):
+        assert (root / source.name).read_bytes().endswith(source.read_bytes())
+    assert digest(root / LOCK) == digest(ver / "app" / LOCK)
+    assert "lab_interfaces" not in str(data)
+    roles = {row["type"].split("/")[1] + "." + row["role"] for row in data["rows"]}
+    assert roles >= ROLES and all(r["type"].startswith(IDL + "/") for r in data["rows"])
+    print(ver.name, "lock", digest(root / LOCK), "provider", digest(root / LIB), flush=True)
+
+
+def command(app, backend):
+    return ["ros2", "run", PKG, app + "_" + backend, "--ros-args", "-r", "__ns:=/" + backend]
+
+
+def smoke(ver, domain):
+    audit(ver)
+    for i, b in enumerate(BACKENDS):
+        out = execute(command("probe", b), ver / "deploy", environment(ver, domain + i))
+        assert out.strip() == "verified", (b, out)
+        print(ver.name, "probe", b, "exit=0", flush=True)
+
+
+def exchange(ver, domain):
+    expected = json.loads((ver / "expected.json").read_bytes())
+    assert set(expected) == ROLES and all(expected.values())
+    cwd, env = ver / "deploy", environment(ver, domain)
+    procs = []
+    def launch(cmd):
+        child = subprocess.Popen(cmd, env=env, cwd=cwd, text=True,
+                                 stdout=subprocess.PIPE, start_new_session=True)
+        procs.append(child)
+        return child
+    try:
+        peer = launch(native(ver / "native.py"))
+        with selectors.DefaultSelector() as ready:
+            ready.register(peer.stdout, selectors.EVENT_READ)
+            assert ready.select(3) and peer.stdout.readline().strip() == "READY"
+        clients = {b: launch(command("exchange", b)) for b in BACKENDS}
+        events = peer.communicate(timeout=7)[0]
+        assert peer.returncode == 0, (peer.returncode, events)
+        results = json.loads(events)
+        assert set(results) == set(BACKENDS)
+        for b, child in clients.items():
+            line = child.communicate(timeout=2)[0]
+            assert child.returncode == 0 and line.strip() == "verified", (b, child.returncode, line)
+            assert results[b] == expected, (b, results[b], expected)
+            for role in sorted(ROLES):
+                print(ver.name, b, role, json.dumps(results[b][role]), "native=0 auto=0", flush=True)
+    finally:
+        for child in procs:
+            if child.poll() is None:
+                os.killpg(child.pid, signal.SIGKILL)
+                child.wait()
+
+
+def legacy():
+    base = Path(os.environ["LEGACY_ROOT"])
+    env = dict(os.environ, ROS_DOMAIN_ID=str(DOMAIN + 7))
+    paths = [base / "app-install/auto_lab", base / "install/lab_interfaces"]
+    env["AMENT_PREFIX_PATH"] = ":".join(map(str, paths)) + ":/opt/ros/humble"
+    env["LD_LIBRARY_PATH"] = str(paths[1] / "lib") + ":" + env["LD_LIBRARY_PATH"]
+    out = execute([sys.executable, SDK / "tools/check-installed", "--case", "runtime",
+                   "--domain", str(DOMAIN + 7)], SDK, env)
+    assert "passed 1" in out, out
+    print(out, flush=True)
+
+
+def drift():
+    env = environment(NEW, DOMAIN + 6)
+    removed = ROOT / "removed" / "ros2.bindings.json"
+    assert digest(removed) != digest(OLD / "app" / removed.name)
+    for project in (OLD / "app", ROOT / "removed", NEW / "app"):
+        before = digest(project / LOCK)
+        if project != NEW / "app":
+            assert before == digest(OLD / "app" / LOCK)
+        # Isolate role removal from the changed transitive interface.
+        check_env = environment(OLD, DOMAIN + 6) if project.name == "removed" else env
+        execute([sys.executable, "-B", "-m", "auto_ros2.endpoints", "check", project],
+                SDK, check_env, None if project == NEW / "app" else "stale-project-lock")
+        assert digest(project / LOCK) == before
+    assert digest(OLD / "app" / LOCK) != digest(NEW / "app" / LOCK)
+    assert digest(bundle(OLD) / LIB) != digest(bundle(NEW) / LIB)
+    mixed = ROOT / "mixed" / PKG
+    assert digest(mixed / "share" / PKG / "auto" / LIB) == digest(bundle(NEW) / LIB)
+    for b in BACKENDS:
+        env = environment(OLD, DOMAIN + 6)
+        execute([mixed / "lib" / PKG / ("probe_" + b)], mixed, env, "missing-or-stale-artifact: " + LIB)
+        env["LD_LIBRARY_PATH"] = str(ROOT / "shadow") + ":" + env["LD_LIBRARY_PATH"]
+        execute([OLD / "deploy" / PKG / "lib" / PKG / ("probe_" + b)], OLD / "deploy",
+                env, "shadowed-type-support")
+    print("two stale locks unchanged, explicit update, two mixed and two shadowed rejected", flush=True)
+
+
+def case(label):
+    started = time.monotonic()
+    if label == "V-01":
+        controls()
+    elif label == "V-02":
+        smoke(OLD, DOMAIN)
+    elif label == "V-03":
+        exchange(OLD, DOMAIN + 2)
+    else:
+        audit(NEW)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            jobs = [pool.submit(legacy), pool.submit(drift), pool.submit(exchange, NEW, DOMAIN + 3),
+                    pool.submit(smoke, OLD, DOMAIN + 4)]
+            for job in jobs:
+                job.result()
+    elapsed = time.monotonic() - started
+    print(label, f"including cleanup={elapsed:.6f}", flush=True)
+    assert elapsed <= 10
+
+
+OLD, NEW = ROOT / "old", ROOT / "new"
+LOCK, LIB = "ros2.bindings.lock", "libauto_ros_provider.so"
+DOMAIN = int(os.environ["ROS_DOMAIN_ID"])
+if __name__ == "__main__":
+    start = time.monotonic()
+    parser = argparse.ArgumentParser()
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--case", choices=CASES)
+    group.add_argument("--freeze", action="store_true")
+    args = parser.parse_args()
+    if not __debug__ or os.environ["ROS_LOCALHOST_ONLY"] != "1" or not 0 <= DOMAIN <= 94:
+        sys.exit("requires assertions and eight isolated localhost domains")
+    if ROOT.is_relative_to(SDK.parent) or not ROOT.is_absolute():
+        sys.exit("use an external root")
+    current = identity()
+    assert all(re.fullmatch("[0-9a-f]{40}", current[k]) for k in ("sdk", "ace"))
+    if args.freeze:
+        assert ROOT.is_dir() and not any(ROOT.iterdir())
+        controls()
+        with FREEZE.open("x") as f:
+            json.dump(dict(identity=current, seed=secrets.token_hex(4), time=time.time_ns()), f, sort_keys=True)
+    frozen = json.loads(FREEZE.read_bytes())
+    assert frozen["identity"] == current
+    print("freeze", digest(FREEZE), "seed", frozen["seed"], flush=True)
+    labels = selected([args.case or "V-01"] if args.case or args.freeze else CASES)
+    if labels != ["V-01"]:
+        IDL, PKG = json.loads((ROOT / "packages.json").read_bytes())
+        for name in (IDL, PKG):
+            assert re.fullmatch("[a-z][a-z0-9_]*", name) and frozen["seed"] in name
+            assert all(name.encode() not in data for data in CONTENT.values())
+    print(f"select={len(labels)} discovery={time.monotonic()-start:.6f}", flush=True)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(case, labels))
+    elapsed = time.monotonic() - start
+    assert elapsed <= 10
+    print(f"passed={len(labels)} total={elapsed:.6f}")

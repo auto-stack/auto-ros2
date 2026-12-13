@@ -486,3 +486,47 @@ V-04 compares all fields and payload bytes after forwarding. It includes
 sharing, fallback, another clone and explicit Image encoding in the
 timed exchange. The separate v1 installed matrix times each mode on its
 own. Rust allocation counters exclude native C, RMW and DDS allocations.
+
+## Validating a newly designed interface package
+
+Use a clean checkout of this SDK and the matching ACE source. Record the SDK
+commit in `SDK_COMMIT` and the Git tree of ACE's `crates` in `ACE_TREE`.
+Verify both in Git before and after testing. Start in a clean Humble shell
+with assertions enabled, the prepared offline Cargo registry, isolated
+`TMPDIR` and `ROS_LOG_DIR`, localhost Fast DDS and eight free domains from
+`ROS_DOMAIN_ID` (at most 94). Use an empty `EXTERNAL_ROOT` outside the source
+trees. `LEGACY_ROOT` is the v1 work area above with `install/lab_interfaces`
+and `app-install/auto_lab`.
+
+1. Run `python3 tools/check-external-bindings --freeze`. It checks failure
+   propagation and writes a one-time source and toolchain digest plus a random
+   seed. Only now choose the message, service and action. Include the seed in
+   both new package names. Write `packages.json` as an array of the interface
+   and application package names, in that order. Keep all inputs external.
+2. Under `old`, install the new interface package with colcon into `ros`,
+   source that prefix and use `app` for a fresh project as described above.
+   Select all six roles. Use only `probe.at` for local default and node checks
+   and `exchange.at` for live exchange. Both print `verified` after checks,
+   close and return zero. Run init and build with empty build and install
+   directories. Move `install` to `deploy` and retire `build`. Keep the
+   original interface prefix available. In the clean shell run
+   `python3 tools/check-external-bindings --case V-02`.
+3. Supply `old/native.py` as an independent rclpy peer. It initializes both
+   namespaces, prints `READY` with flush, then verifies exchanges with both
+   installed processes. The harness runs `ros2 run` and remaps namespaces to
+   `/av` and `/a2r`. Emit one JSON object with keys `av` and `a2r`, each
+   containing the actual per-role observations. `old/expected.json` has
+   nonempty expected observations for `msg.publisher`, `msg.subscription`,
+   `srv.client`, `srv.server`, `action.client`, `action.server`. Names refer
+   to the Auto side. Run V-03.
+4. Copy the old application to `removed` and remove a role without unlocking.
+   Use `new` for a second installation with a changed transitive declaration.
+   Carry over the old lock, verify check fails, review update, rebuild and
+   relocate. Adjust business checks and independent observations for the new
+   field. Copy `old/deploy` to `mixed` and replace only its provider with
+   the new one. Put an invalid Fast DDS C type support library under
+   `shadow` using the interface package's filename. Run V-04 and then all
+   four cases without a filter. V-04 also replays the old application and
+   v1 runtime admission. The runner never builds, updates locks or modifies
+   installed packages. Any SDK, ACE or test tool change requires a new freeze
+   and another unseen interface package.
