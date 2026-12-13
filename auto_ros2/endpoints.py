@@ -10,7 +10,7 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 
-from . import schema as model, topics
+from . import schema as model, services, topics
 
 SDK = Path(__file__).resolve().parents[1]
 ROLES = {"msg": ("publisher", "subscription"),
@@ -48,6 +48,9 @@ def generated_names(alias, roles):
     for role in roles:
         for suffix in ("", "_Endpoint", "_with_depth"):
             yield f"{alias}_{role}{suffix}"
+        if role == "client":
+            for suffix in ("begin", "wait", "call", "submit", "Response", "Pending"):
+                yield f"{alias}_{suffix}"
         if role == "publisher":
             yield alias + "_publish"
             yield alias + "_wait_match"
@@ -194,6 +197,15 @@ def operations(lock, records):
         record = records[key]
         for role in root["roles"]:
             slot = len(rows)
+            if key.split("/")[1] == "srv" and role == "client":
+                arm, body, shim = services.client(alias, slot, record, records)
+                rows.append(dict(slot=slot, type=key, role=role, alias=alias,
+                                 operations=["bind", "begin", "wait", "call"],
+                                 identity=record["identity"], parts=record["parts"]))
+                auto.append(body)
+                functions.append(shim)
+                arms.append(f"            {slot} => {arm},")
+                continue
             if key.split("/")[1] != "msg":
                 raise ValueError(f"unsupported-operation: {key} {role}")
             ops = ["bind"]
@@ -229,6 +241,7 @@ pub fn ros_bind(node: i32, name: &str, slot: i32, flags: i32) -> i32 {
 pub fn ros_bind_depth(node: i32, name: &str, slot: i32, flags: i32, depth: i32) -> i32 {
     code(with(node, |s| {
         let q = profile(flags, depth)?;
+        let _ = q;
         if s.items.len() >= 256 { return Err(Failure::ResourceLimit); }
         match slot {
 """ + "\n".join(arms) + """

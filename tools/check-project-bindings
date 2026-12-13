@@ -88,7 +88,11 @@ def lock_drift(base):
     project(base, roots)
     old, records, _ = ep.describe(base)
     reject("missing-lock", ep.check_lock, base, old, "check")
-    reject("unsupported-operation", ep.operations, old, records)
+    rows, _, _ = ep.operations(old, records)
+    assert any(row["type"] == SUM and "call" in row["operations"] for row in rows)
+    unsupported = {"type": "example_interfaces/action/Fibonacci", "roles": ["client"], "as": "Fib"}
+    key = unsupported["type"]
+    reject("unsupported-operation", ep.operations, dict(interfaces=[unsupported]), ep.model.resolve([key]))
     original = os.environ["AMENT_PREFIX_PATH"]
     with contextlib.redirect_stderr(io.StringIO()):
         ep.check_lock(base, old, "init")

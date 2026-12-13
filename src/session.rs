@@ -323,6 +323,24 @@ impl Session {
             epoch: self.epoch.clone(),
         })
     }
+    /// A per-call client also retires the native request board on timeout.
+    /// rclrs keeps unanswered entries even after the Promise is dropped.
+    pub fn isolated_call<S: ServiceIDL>(
+        &self,
+        name: &str,
+        request: S::Request,
+        budget: Duration,
+    ) -> Result<impl Future<Output = Result<S::Response>> + Send + 'static> {
+        let client = self.node()?.create_client::<S>(name).map_err(ros)?;
+        let rpc = Rpc::<S> {
+            client: Arc::downgrade(&client),
+            epoch: self.epoch.clone(),
+        };
+        Ok(async move {
+            let _client = client;
+            rpc.call(request, budget).await
+        })
+    }
     pub fn action<A: ActionIDL>(&self, name: &str) -> Result<Actions<A>> {
         let client = self.node()?.create_action_client(name).map_err(ros)?;
         self.keep(client.clone())?;
@@ -412,8 +430,13 @@ impl<S: ServiceIDL> Rpc<S> {
                 async_std::task::sleep(Duration::from_millis(5)).await;
             }
             self.epoch.check()?;
-            let reply: Promise<S::Response> = client.call(request).map_err(ros)?;
-            reply.await.map_err(|_| Failure::Disconnected)
+            let mut reply: Promise<S::Response> = client.call(request).map_err(ros)?;
+            loop {
+                self.epoch.check()?;
+                if let Ok(value) = timeout(Duration::from_millis(5), &mut reply).await {
+                    return value.map_err(|_| Failure::Disconnected);
+                }
+            }
         })
         .await
         .map_err(|_| Failure::DeadlineUnknown)??;

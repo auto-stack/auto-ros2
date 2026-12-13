@@ -1,0 +1,34 @@
+task Listener {
+    on {
+        n int -> { reply(n + 1) }
+    }
+}
+fn main() int {
+    let node = ros_open("caller", "/svc")
+    let ep = Sum_client(node, "add")
+    let missing = Sum_client(node, "missing")
+    let absent = Sum_call(missing, Ros_example_interfaces_srv_AddTwoInts_Request(2i64, 3i64), 60)
+    if absent.status != -110 { return 10 }
+    let a = Sum_begin(ep, Ros_example_interfaces_srv_AddTwoInts_Request(41i64, 1i64), 2200)
+    let b = Sum_begin(ep, Ros_example_interfaces_srv_AddTwoInts_Request(-17i64, 5i64), 2200)
+    let c = Sum_begin(ep, Ros_example_interfaces_srv_AddTwoInts_Request(41i64, 1i64), 2200)
+    let d = Sum_begin(ep, Ros_example_interfaces_srv_AddTwoInts_Request(4294967295i64, 1i64), 2200)
+    if a.key == c.key { return 11 }
+    let x = Sum_wait(ep, a)
+    if x.status != 0 || x.value.sum != 42i64 { return 12 }
+    let y = Sum_wait(ep, b)
+    if y.status != 0 || y.value.sum != -12i64 { return 13 }
+    let z = Sum_wait(ep, c)
+    if z.status != 0 || z.value.sum != 42i64 { return 14 }
+    let w = Sum_wait(ep, d)
+    if w.status != 0 || w.value.sum != 4294967296i64 { return 15 }
+    let stale = Sum_wait(ep, b)
+    if stale.status != -12 { return 16 }
+    let slow = Sum_call(ep, Ros_example_interfaces_srv_AddTwoInts_Request(77i64, 1i64), 240)
+    if slow.status != -110 { return 17 }
+    let fresh = Sum_call(ep, Ros_example_interfaces_srv_AddTwoInts_Request(81i64, 3i64), 1600)
+    if fresh.status != 0 || fresh.value.sum != 84i64 { return 18 }
+    if ros_live(node) != 0 || ros_bytes(node) != 0 { return 19 }
+    let status = ros_close(node, 1000).wait
+    return status
+}

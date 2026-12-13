@@ -92,6 +92,15 @@ def publisher(alias, slot, record, records):
 }}
 fn {alias}_publish(ep {ep}, msg {message}) int {{
 """
+    writes, shim = writer(records, key, spec, op, ty)
+    return auto + writes + f"""    return {op}_send(ep.node, draft, ep.key)
+}}
+""", rust + shim
+
+
+def writer(records, key, spec, op, ty):
+    fields = list(leaves(records, spec))
+    auto, rust = "", ""
     steps = []
     if any(f["shape"] != "value" for f in fields):
         auto += "    var used = 0\n"
@@ -120,9 +129,7 @@ fn {alias}_publish(ep {ep}, msg {message}) int {{
 """)
     auto += f"""    let draft = {op}_start(ep.node, ep.key)
     if draft < 1 {{ return draft }}
-""" + "".join(steps) + f"""    return {op}_send(ep.node, draft, ep.key)
-}}
-"""
+""" + "".join(steps)
     return auto, rust
 
 
@@ -151,16 +158,36 @@ def subscription(alias, slot, record, records):
     ty = native(record)
     message = schema.auto_name(key)
     spec = record["parts"][""]
-    fields = list(leaves(records, spec))
     op = f"ros_s{slot}"
     ep = alias + "_subscription_Endpoint"
     rust = ffi(op + "_wait", PAIR + ", ms: i32",
                f"event(Completion::Record(node), ctx, port, move || receive::<{ty}>(node, key, ms))",
                None)
     rust += ffi(op + "_drops", PAIR, f"refused::<{ty}>(node, key)")
-    rust += ffi(op + "_check", PAIR, f"code(read::<{ty}, _>(node, key, |_| 0))")
     result = alias + "_Received"
     blank = message + "_default()"
+    measure, args, reads, shim = reader(records, key, message, spec, op, ty, result, blank)
+    arm = f"subscribe::<{ty}>(s, name, q, {measure})"
+    rust += shim
+    auto = f"""type {result} {{ status int; value {message} }}
+fn {alias}_dropped(ep {ep}) int {{
+    return {op}_drops(ep.node, ep.key)
+}}
+fn {alias}_receive(ep {ep}, ms int) {result} {{
+    let ticket = {op}_wait(ep.node, ep.key, ms).wait
+{decode(op, result, blank)}{reads}    let msg = {args}
+    let status = {op}_check(ep.node, key)
+    view_close(ticket)
+    if status != 0 {{ return {result}(status, {blank}) }}
+    return {result}(0, msg)
+}}
+"""
+    return arm, auto, rust
+
+
+def reader(records, key, message, spec, op, ty, result, blank):
+    fields = list(leaves(records, spec))
+    rust = ffi(op + "_check", PAIR, f"code(read::<{ty}, _>(node, key, |_| 0))")
     measure, values, reads = [], [], ""
     if any(f["shape"] != "value" for f in fields):
         measure.append("let mut used = 0;")
@@ -182,29 +209,21 @@ def subscription(alias, slot, record, records):
             text_check(text, {limit(f)}, "{key}.{name}")?;
             size = size.checked_add(text.len() + 1).ok_or(Failure::ResourceLimit)?;""")
     var = "msg" if measure else "_msg"
-    arm = f"""subscribe::<{ty}>(s, name, q, |{var}| {{
+    measure_fn = f"""|{var}| {{
             #[allow(unused_mut)]
             let mut size = std::mem::size_of::<{ty}>();
             {" ".join(measure)}
             Ok(size)
-        }})"""
+        }}"""
     args = construct(records, message, spec, iter(values))
-    auto = f"""type {result} {{ status int; value {message} }}
-fn {alias}_dropped(ep {ep}) int {{
-    return {op}_drops(ep.node, ep.key)
-}}
-fn {alias}_receive(ep {ep}, ms int) {result} {{
-    let ticket = {op}_wait(ep.node, ep.key, ms).wait
-    let key = view_at(ticket, 0) + view_at(ticket, 1) * 256 + view_at(ticket, 2) * 65536 + view_at(ticket, 3) * 16777216
+    return measure_fn, args, reads, rust
+
+
+
+def decode(op, result, blank):
+    return f"""    let key = view_at(ticket, 0) + view_at(ticket, 1) * 256 + view_at(ticket, 2) * 65536 + view_at(ticket, 3) * 16777216
     if view_at(ticket, 4) != 0 {{
         view_close(ticket)
         return {result}(0 - key, {blank})
     }}
-{reads}    let msg = {args}
-    let status = {op}_check(ep.node, key)
-    view_close(ticket)
-    if status != 0 {{ return {result}(status, {blank}) }}
-    return {result}(0, msg)
-}}
 """
-    return arm, auto, rust

@@ -4,21 +4,25 @@ mod typed {
     use super::*;
     // Transactions live behind the session's non-reused keys. The wire type is
     // part of the downcast, so even identical records from two packages differ.
-    struct Write<T> {
+    pub(super) struct Write<T> {
         endpoint: i32,
         next: usize,
         columns: columns::Columns,
         used: usize,
-        message: T,
-        hold: Hold,
+        pub(super) message: T,
+        pub(super) hold: Hold,
     }
 
     pub(super) fn begin_write<T: rclrs::MessageIDL + Default + Send>(
         node: i32,
         endpoint: i32,
     ) -> i32 {
+        start::<T, Output<T>>(node, endpoint)
+    }
+
+    pub(super) fn start<T: Default + Send + 'static, E: 'static>(node: i32, endpoint: i32) -> i32 {
         code(with(node, |s| {
-            s.get::<Output<T>>(endpoint)?;
+            s.get::<E>(endpoint)?;
             let hold = s.session.account().reserve(std::mem::size_of::<T>())?;
             s.put(Write {
                 endpoint,
@@ -100,14 +104,23 @@ mod typed {
         count: usize,
     ) -> i32 {
         code(with(node, |s| {
-            let pending = s.get::<Write<T>>(key)?;
-            if pending.endpoint != endpoint || pending.next != count {
-                return Err(Failure::WrongSession);
-            }
-            let write = s.take::<Write<T>>(key)?;
+            let write = take_write::<T>(s, key, endpoint, count)?;
             s.get::<Output<T>>(endpoint)?.send(write.message)?;
             Ok(0)
         }))
+    }
+
+    pub(super) fn take_write<T: Send + 'static>(
+        s: &mut NodeState,
+        key: i32,
+        endpoint: i32,
+        count: usize,
+    ) -> Result<Write<T>> {
+        let pending = s.get::<Write<T>>(key)?;
+        if pending.endpoint != endpoint || pending.next != count {
+            return Err(Failure::WrongSession);
+        }
+        s.take::<Write<T>>(key)
     }
 
     pub(super) fn match_output<T: rclrs::MessageIDL>(node: i32, key: i32, ms: i32) -> Result<i32> {
@@ -146,8 +159,9 @@ mod typed {
     }
 
     pub(super) struct Reading {
-        message: Resource,
-        _hold: Hold,
+        pub(super) message: Resource,
+        pub(super) _hold: Hold,
+        pub(super) right: Option<Resource>,
     }
 
     struct Inbox<T> {
@@ -182,6 +196,7 @@ mod typed {
                 Ok(Reading {
                     message: Box::new(message),
                     _hold: hold,
+                    right: None,
                 })
             });
             if tx.try_send(item).is_err() {

@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "interfaces": [
+    {
+      "type": "example_interfaces/srv/AddTwoInts",
+      "as": "Sum",
+      "roles": [
+        "client"
+      ]
+    }
+  ]
+}

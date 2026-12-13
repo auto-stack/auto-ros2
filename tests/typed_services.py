@@ -67,3 +67,45 @@ def capacity():
         p.stdout.close()
         node.destroy_node()
         rclpy.shutdown()
+
+def client():
+    from project_peer import BACKENDS, peer
+    with peer(os.environ["SERVICE_INSTALL"], "auto_services", "client", "svc") as (_, launch, spin):
+        # Keep this native node outside spin so we can use the real headers
+        # and choose a response order independently of arrival.
+        server = rclpy.create_node("disordered")
+        groups = {b: [] for b in BACKENDS}
+        endpoints = {b: server.create_service(Add, f"/svc/add_{b}", lambda req, res: res)
+                     for b in BACKENDS}
+
+        def collect():
+            for b, srv in endpoints.items():
+                with srv.handle:
+                    pair = srv.handle.service_take_request(Add.Request)
+                if not pair or not pair[0]:
+                    continue
+                group = groups[b]
+                group.append(pair)
+                if len(group) == 4:
+                    assert sorted((q.a, q.b) for q, _ in group) == [
+                        (-17, 5), (41, 1), (41, 1), (4294967295, 1)]
+                    for q, header in reversed(group):
+                        srv.send_response(Add.Response(sum=q.a + q.b), header)
+                if len(group) == 6:
+                    assert [(q.a, q.b) for q, _ in group[4:]] == [(77, 1), (81, 3)]
+                    for q, header in group[4:]:
+                        srv.send_response(Add.Response(sum=q.a + q.b), header)
+                assert len(group) <= 6
+            return all(len(g) == 6 for g in groups.values())
+
+        try:
+            for b in BACKENDS:
+                launch(b, "add")
+            spin(collect)
+            end = time.monotonic() + 0.1
+            while time.monotonic() < end:
+                assert collect()
+                time.sleep(0.002)
+            print("AV A2R 6 calls each, reverse four, late before fresh, no retry")
+        finally:
+            server.destroy_node()
