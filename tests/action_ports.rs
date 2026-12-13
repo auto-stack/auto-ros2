@@ -141,7 +141,32 @@ fn isolation() {
     }
     assert_eq!(end(n, s, r, 4), 0);
     assert_eq!(cancel(n, c, g), 0);
+    let account = with(n, |s| Ok(s.session.account())).unwrap();
+    let expected_error = |rc| {
+        let p = port();
+        assert_eq!(ros_a0_result_wait(ctx, p, n, g, c, 900), 0);
+        let (v, k) = decode(&host, p);
+        assert_eq!(k, rc);
+        host.views().close(v).unwrap();
+    };
+    let full: Vec<_> = (4..256).map(|_| account.reserve(1).unwrap()).collect();
+    assert_eq!(ros_live(n), 256);
+    expected_error(-34);
+    drop(full);
+    let keys = with(n, |state| {
+        let mut keys = Vec::new();
+        while state.items.len() < 256 {
+            keys.push(state.put(())?)
+        }
+        Ok(keys)
+    })
+    .unwrap();
+    expected_error(-34);
+    for key in keys {
+        assert_eq!(ros_release(n, key), 0)
+    }
     result(n, c, g, 4);
+    expected_error(-12);
     assert_eq!(ros_a0_dropped(n, g, c), 8);
     assert_eq!(ros_a0_release(n, g, c), 0);
     idle(n);
@@ -164,12 +189,19 @@ fn isolation() {
     let (v, k) = decode(&host, p);
     assert_eq!(k, -110);
     host.views().close(v).unwrap();
+    type Fib = ros_env::action_tutorials_interfaces::action::Fibonacci;
+    let fence = with(n, |state| {
+        Ok(state.get::<actions::Remote<Fib>>(stale)?.drained.clone())
+    })
+    .unwrap();
+    assert!(!fence.is_closed());
     let inflight = port();
     let blocked = port();
     assert_eq!(ros_a0_result_wait(ctx, inflight, n, stale, c, 30000), 0);
     assert_eq!(ros_a0_feedback_wait(ctx, blocked, n, stale, c, 30000), 0);
     until(|| ACTIVE.load(Acquire) == 2);
     assert_eq!(close(&host, n), 0);
+    assert!(fence.is_closed());
     for p in [inflight, blocked] {
         let (v, k) = decode(&host, p);
         assert!(k < 0, "{k}");

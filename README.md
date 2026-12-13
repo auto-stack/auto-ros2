@@ -427,3 +427,7 @@ python3 tools/prepare-action-errors
 bash tools/prepare-action-ports
 python3 tools/check-typed-actions
 ```
+
+The generated client handle is `Fib_GoalHandle`. A result blocked by the
+session budget (-34) can be retried after freeing space. The test driver
+uses four consecutive domain IDs, starting at `ROS_DOMAIN_ID`.

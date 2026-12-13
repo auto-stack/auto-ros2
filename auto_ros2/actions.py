@@ -6,7 +6,7 @@ from .topics import PAIR, ffi
 OPS = {"client": ["start", "uuid", "feedback", "dropped", "cancel", "result", "release"],
        "server": ["take", "accept", "reject", "publish_feedback", "succeed", "abort",
                   "cancelling", "cancelled"]}
-EXTRA = {"client": ["Goal", "submit", "Update", "Outcome"],
+EXTRA = {"client": ["GoalHandle", "submit", "Update", "Outcome"],
          "server": ["Incoming", "Right"]}
 
 
@@ -27,7 +27,7 @@ def emit(alias, slot, record, records, role):
     ep = f"{alias}_{role}_Endpoint"
     op = f"ros_a{slot}"
     kind = "Remote" if client else "Right"
-    right = alias + ("_Goal" if client else "_Right")
+    right = alias + ("_GoalHandle" if client else "_Right")
     auto = endpoint(alias, role, slot) + f"type {right} {{ node int; endpoint int; key int }}\n"
     rust = ffi(op + "_claim", PAIR + ", target: i32",
                f"actions::claim::<actions::{kind}<{ty}>>(node, key, target)")

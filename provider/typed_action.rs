@@ -50,17 +50,29 @@ mod actions {
         cancel: rclrs::CancellationClient<A>,
         result: rclrs::ResultClient<A>,
         pending: Arc<AtomicBool>,
+        pump: Option<async_std::task::JoinHandle<()>>,
+        waits: Option<Sender<()>>,
+        pub(super) drained: Receiver<()>,
+        quit: Arc<AtomicBool>,
     }
     impl<A: ActionIDL> Drop for Remote<A> {
         fn drop(&mut self) {
+            self.quit.store(true, Release);
             self.feedback.close();
+            // Join before the last native node reference can disappear.
+            // The pump and watch futures never acquire the node lock.
+            if let Some(pump) = self.pump.take() {
+                block_on(pump.cancel());
+            }
+            drop(self.waits.take());
+            let _ = block_on(self.drained.recv());
         }
     }
     // Abandon native waits when the goal or its session is retired, even
     // if neither the server nor DDS can deliver a final event.
     fn watch<F: std::future::Future>(
-        n: i32,
-        k: i32,
+        quit: Arc<AtomicBool>,
+        _wait: Sender<()>,
         limit: Duration,
         future: F,
     ) -> Result<F::Output> {
@@ -70,13 +82,9 @@ mod actions {
                 if let Ok(v) = timeout(Duration::from_millis(5), f.as_mut()).await {
                     return Ok(v);
                 }
-                with(n, |s| {
-                    if s.items.contains_key(&k) {
-                        Ok(())
-                    } else {
-                        Err(Failure::WrongSession)
-                    }
-                })?;
+                if quit.load(Acquire) {
+                    return Err(Failure::Closed);
+                }
             }
         }))
         .map_err(|_| Failure::DeadlineUnknown)?
@@ -104,7 +112,12 @@ mod actions {
         let dropped = Arc::new(AtomicUsize::new(0));
         let lost = dropped.clone();
         let hold = account.reserve(16)?;
-        let remote = Remote::<A> {
+        let (waits, drained) = bounded(1);
+        let mut remote = Remote::<A> {
+            pump: None,
+            waits: Some(waits),
+            drained,
+            quit: Arc::default(),
             ep,
             uuid,
             feedback,
@@ -115,7 +128,7 @@ mod actions {
         };
         // Drain the native receiver independently. Never enqueue status or
         // cancellation in the lossy feedback queue.
-        async_std::task::spawn(async move {
+        remote.pump = Some(async_std::task::spawn(async move {
             while !tx.is_closed() {
                 match timeout(Duration::from_millis(5), incoming.recv()).await {
                     Ok(Some(value)) => {
@@ -131,7 +144,7 @@ mod actions {
                     Err(_) => continue,
                 }
             }
-        });
+        }));
         with(node, |s| {
             s.get::<Caller<A>>(ep)?;
             s.put(Reading {
@@ -179,13 +192,17 @@ mod actions {
     }
     pub(super) fn cancel<A: ActionIDL>(n: i32, k: i32, ep: i32, ms: i32) -> Result<i32> {
         let t = budget(ms)?;
-        let cancel = with(n, |s| {
-            Ok(remote::<A>(s, k, ep)?
-                .cancel
-                .try_cancel()
-                .map_err(|e| Failure::Provider(e.to_string()))?)
+        let (cancel, quit, wait) = with(n, |s| {
+            let g = remote::<A>(s, k, ep)?;
+            Ok((
+                g.cancel
+                    .try_cancel()
+                    .map_err(|e| Failure::Provider(e.to_string()))?,
+                g.quit.clone(),
+                g.waits.as_ref().unwrap().clone(),
+            ))
         })?;
-        let ack = watch(n, k, t, cancel)?;
+        let ack = watch(quit, wait, t, cancel)?;
         with(n, |s| {
             remote::<A>(s, k, ep)?;
             // Humble rclpy can return ERROR_NONE with an empty goals_canceling
@@ -201,26 +218,37 @@ mod actions {
         check: Check<A::Result>,
     ) -> Result<i32> {
         let t = budget(ms)?;
-        let (out, busy, account) = with(n, |s| {
+        let (out, busy, account, quit, wait) = with(n, |s| {
             let g = remote::<A>(s, k, ep)?;
             if g.pending.swap(true, AcqRel) {
                 return Err(Failure::WrongSession);
             }
-            Ok((g.result.clone(), g.pending.clone(), s.session.account()))
+            Ok((
+                g.result.clone(),
+                g.pending.clone(),
+                s.session.account(),
+                g.quit.clone(),
+                g.waits.as_ref().unwrap().clone(),
+            ))
         })?;
-        let (status, msg) = watch(n, k, t, out).map_err(|e| {
+        // rclrs keeps a Shared result. Only commit the claim after
+        // validation, budget reservation and ticket insertion all succeed.
+        let answer = (|| {
+            let (status, msg) = watch(quit, wait, t, out)?;
+            if !matches!(status as i32, 4..=6) {
+                return Err(Failure::Disconnected);
+            }
+            with(n, |s| {
+                remote::<A>(s, k, ep)?;
+                let mut value = packet::<A::Result>(&account, msg, check)?;
+                value.right = Some(Box::new(status as i32));
+                s.put(value)
+            })
+        })();
+        if answer.is_err() {
             busy.store(false, Release);
-            e
-        })?;
-        if !matches!(status as i32, 4..=6) {
-            return Err(Failure::Disconnected);
         }
-        let mut value = packet::<A::Result>(&account, msg, check)?;
-        value.right = Some(Box::new(status as i32));
-        with(n, |s| {
-            remote::<A>(s, k, ep)?;
-            s.put(value)
-        })
+        answer
     }
     pub(super) fn status(n: i32, k: i32) -> i32 {
         code(with(n, |s| {
@@ -248,6 +276,17 @@ mod actions {
         identity: Arc<AtomicBool>,
         cancelling: Arc<AtomicBool>,
         accepted: bool,
+        finished: Receiver<()>,
+    }
+    impl<A: ActionIDL> Drop for Right<A> {
+        fn drop(&mut self) {
+            self.commands.close();
+            if self.accepted {
+                // Let rclrs finalize an abandoned goal while the executor
+                // still owns a working graph. No node lock on that side.
+                let _ = block_on(timeout(Duration::from_millis(500), self.finished.recv()));
+            }
+        }
     }
     pub(super) fn serve<A: ActionIDL>(
         s: &mut NodeState,
@@ -279,7 +318,9 @@ mod actions {
                         return req.reject();
                     }
                 };
+                let (done, finished) = bounded(1);
                 v.right = Some(Box::new(Right::<A> {
+                    finished,
                     commands,
                     identity: guard.0.clone(),
                     cancelling: flag.clone(),
@@ -288,7 +329,9 @@ mod actions {
                 if tx.try_send(Ok(v)).is_err() {
                     return req.reject();
                 }
-                run(req, rx, flag, guard).await
+                let end = run(req, rx, flag, guard).await;
+                drop(done);
+                end
             }
         })?;
         s.put(Host::<A> {

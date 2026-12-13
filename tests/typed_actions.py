@@ -26,6 +26,13 @@ def identity():
     spec = json.loads((SDK / "fixtures" / PACKAGE / "ros2.bindings.json").read_text())
     with tempfile.TemporaryDirectory() as tmp:
         (Path(tmp) / "package.xml").write_bytes((SDK / "fixtures" / PACKAGE / "package.xml").read_bytes())
+        first = spec["interfaces"][0]
+        alias = first.pop("as")
+        (Path(tmp) / "ros2.bindings.json").write_text(json.dumps(spec))
+        lock, records, _ = endpoints.describe(Path(tmp))
+        _, auto, _ = endpoints.operations(lock, records)
+        assert "type Ros_example_interfaces_action_Fibonacci_GoalHandle " in auto
+        first["as"] = alias
         for alias in ("Fib", "Fib_start", "Fib_Right"):
             spec["interfaces"][1]["as"] = alias
             (Path(tmp) / "ros2.bindings.json").write_text(json.dumps(spec))
@@ -90,7 +97,7 @@ def client():
                 data = {4: [0, 1, 1, 2, 3], 3: [31]}.get(k[1], [10 * k[1]])
                 return kind.Result(sequence=data)
 
-            servers[b,name] = ActionServer(node, kind, f"/act/{b}/{name}", execute,
+            servers[b, name] = ActionServer(node, kind, f"/act/{b}/{name}", execute,
                                         goal_callback=goal, handle_accepted_callback=accepted,
                                         cancel_callback=cancel, callback_group=ReentrantCallbackGroup())
 
