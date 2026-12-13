@@ -105,9 +105,19 @@ mod typed {
         endpoint: i32,
         count: usize,
     ) -> i32 {
+        commit_with::<T>(node, key, endpoint, count, |out, msg| out.send(msg))
+    }
+    pub(super) fn commit_with<T: rclrs::MessageIDL>(
+        node: i32,
+        key: i32,
+        endpoint: i32,
+        count: usize,
+        send: impl FnOnce(&Output<T>, T) -> Result<()>,
+    ) -> i32 {
         code(with(node, |s| {
+            s.get::<Output<T>>(endpoint)?;
             let write = take_write::<T>(s, key, endpoint, count)?;
-            s.get::<Output<T>>(endpoint)?.send(write.message)?;
+            send(s.get::<Output<T>>(endpoint)?, write.message)?;
             Ok(0)
         }))
     }

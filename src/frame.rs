@@ -448,47 +448,45 @@ mod tests {
 impl Frame<Image> {
     pub fn image_cdr(&self, session: &Session) -> Result<Vec<u8>> {
         self.0._hold.epoch.matches(session)?;
-        fn align(out: &mut Vec<u8>) {
-            out.resize((out.len() + 3) & !3, 0)
-        }
-        fn string(out: &mut Vec<u8>, text: &[u8]) {
-            out.extend_from_slice(&(text.len() as u32).to_le_bytes());
-            out.extend_from_slice(text);
-        }
-        let msg = &self.0.data;
-        let frame = msg.header.frame_id.to_cstr().to_bytes_with_nul();
-        let encoding = msg.encoding.to_cstr().to_bytes_with_nul();
-        if frame.len() > 65536 || encoding.len() > 65536 {
-            return Err(Failure::ResourceLimit);
-        }
-        let capacity = msg.data.len() + frame.len() + encoding.len() + 48;
-        if capacity > 64 << 20 {
-            return Err(Failure::ResourceLimit);
-        }
-        let mut out = Vec::with_capacity(capacity);
-        out.extend_from_slice(&[0, 1, 0, 0]);
-        out.extend_from_slice(&msg.header.stamp.sec.to_le_bytes());
-        out.extend_from_slice(&msg.header.stamp.nanosec.to_le_bytes());
-        string(&mut out, frame);
-        align(&mut out);
-        out.extend_from_slice(&msg.height.to_le_bytes());
-        out.extend_from_slice(&msg.width.to_le_bytes());
-        string(&mut out, encoding);
-        out.push(msg.is_bigendian);
-        align(&mut out);
-        out.extend_from_slice(&msg.step.to_le_bytes());
-        out.extend_from_slice(&(msg.data.len() as u32).to_le_bytes());
-        out.extend_from_slice(&msg.data);
-        self.0._hold.metrics.encodes.fetch_add(1, Relaxed);
-        self.0
-            ._hold
-            .metrics
-            .encoded_bytes
-            .fetch_add(out.len(), Relaxed);
-        Ok(out)
+        image_cdr(&self.0.data, &self.0._hold.metrics)
     }
 }
-
+#[cfg(feature = "sensors")]
+pub fn image_cdr(msg: &Image, metrics: &Metrics) -> Result<Vec<u8>> {
+    fn align(out: &mut Vec<u8>) {
+        out.resize((out.len() + 3) & !3, 0)
+    }
+    fn string(out: &mut Vec<u8>, text: &[u8]) {
+        out.extend_from_slice(&(text.len() as u32).to_le_bytes());
+        out.extend_from_slice(text);
+    }
+    let frame = msg.header.frame_id.to_cstr().to_bytes_with_nul();
+    let encoding = msg.encoding.to_cstr().to_bytes_with_nul();
+    if frame.len() > 65536 || encoding.len() > 65536 {
+        return Err(Failure::ResourceLimit);
+    }
+    let capacity = msg.data.len() + frame.len() + encoding.len() + 48;
+    if capacity > 64 << 20 {
+        return Err(Failure::ResourceLimit);
+    }
+    let mut out = Vec::with_capacity(capacity);
+    out.extend_from_slice(&[0, 1, 0, 0]);
+    out.extend_from_slice(&msg.header.stamp.sec.to_le_bytes());
+    out.extend_from_slice(&msg.header.stamp.nanosec.to_le_bytes());
+    string(&mut out, frame);
+    align(&mut out);
+    out.extend_from_slice(&msg.height.to_le_bytes());
+    out.extend_from_slice(&msg.width.to_le_bytes());
+    string(&mut out, encoding);
+    out.push(msg.is_bigendian);
+    align(&mut out);
+    out.extend_from_slice(&msg.step.to_le_bytes());
+    out.extend_from_slice(&(msg.data.len() as u32).to_le_bytes());
+    out.extend_from_slice(&msg.data);
+    metrics.encodes.fetch_add(1, Relaxed);
+    metrics.encoded_bytes.fetch_add(out.len(), Relaxed);
+    Ok(out)
+}
 pub type SharedRecord = dyn std::any::Any + Send + Sync;
 
 // Only primitive ROS numeric lanes are admitted. They have no padding and

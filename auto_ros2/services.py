@@ -34,7 +34,11 @@ def client(alias, slot, record, records):
     auto = endpoint(alias, "client", slot) + f"""type {result} {{ status int; value {msg}_Response }}
 type {alias}_Pending {{ node int; endpoint int; key int }}
 fn {alias}_submit(ep {ep}, msg {msg}_Request, ms int) int {{
-{writes}    return {op}_submit(ep.node, draft, ep.key, ms)
+{writes}    let submitted = {op}_submit(ep.node, draft, ep.key, ms)
+    if submitted < 1 {{
+        let freed = ros_release(ep.node, draft)
+    }}
+    return submitted
 }}
 fn {alias}_begin(ep {ep}, msg {msg}_Request, ms int) {alias}_Pending {{
     let request = {alias}_submit(ep, msg, ms)

@@ -79,6 +79,20 @@ def common(kinds, ffi):
                 "payload::read_block(node, key, start, dst)")
     rust += ffi("ros_v_copies", "node: i32",
                 "code(with(node, |s| Ok(s.payload.copies.load(Acquire) as i32)))")
+    rust += ffi("ros_v_same", pair + ", other: i32", "payload::same(node, key, other)")
+    rust += ffi("ros_v_retention", "node: i32, enabled: i32",
+                "code(with(node, |s| {s.retain_enabled=enabled!=0;Ok(0)}))")
+    for stat in ("copied_bytes", "encodes", "encoded_bytes"):
+        rust += ffi("ros_v_" + stat, "node: i32",
+                    f"code(with(node, |s| Ok(s.payload.{stat}.load(Acquire) as i32)))")
+    if "Image" in kinds:
+        rust += ffi("ros_v_encode_image", pair,
+                    "code(payload::inspect(node,key,|m,metrics|Ok(image_cdr(m,metrics)?.len() as i32)))")
+    rust += "#[allow(dead_code)]\nmod meter;\n"
+    rust += ffi("ros_v_reset", "node: i32", "code(with(node,|_|{meter::reset();Ok(0)}))")
+    for stat in ("allocs", "large", "bytes"):
+        rust += ffi("ros_v_" + stat, "node: i32",
+                    f"code(with(node,|_|Ok(meter::{stat.upper()}.load(Acquire) as i32)))")
     auto = ""
     for name in sorted(kinds):
         ty = "Ros" + name + "View"

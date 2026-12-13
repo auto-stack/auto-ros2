@@ -99,6 +99,7 @@ mod actions {
         ms: i32,
         check: Check<A::Feedback>,
     ) -> Result<i32> {
+        let limit = budget(ms)?;
         let (client, draft, account) = with(node, |s| {
             Ok((
                 s.get::<Caller<A>>(ep)?.clone(),
@@ -106,7 +107,7 @@ mod actions {
                 s.session.account(),
             ))
         })?;
-        let g = block_on(client.start(A::Goal::from_rmw_message(draft.message), budget(ms)?))?;
+        let g = block_on(client.start(A::Goal::from_rmw_message(draft.message), limit))?;
         let uuid = g.id;
         let client = g.into_client();
         let mut incoming = client.feedback;

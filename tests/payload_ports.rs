@@ -1,0 +1,157 @@
+//! Installed payload shims and ownership transitions.
+use super::*;
+use ace_av_core::foreign_exec::{EventWait, ForeignStubTable};
+use ace_foreign_contract::PortValue;
+use std::time::Instant;
+
+fn until(mut ready: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !ready() {
+        assert!(start.elapsed() < Duration::from_secs(2));
+        std::thread::sleep(Duration::from_millis(3));
+    }
+}
+
+fn close(host: &ForeignStubTable, n: i32) -> i32 {
+    let ports = host.completion_ports();
+    let p = ports.register_event("close");
+    assert_eq!(ros_close(host.event_host_ctx(), p, n, 900), 0);
+    until(|| ports.wait_events(&[p], Duration::from_millis(10)) == EventWait::Published);
+    match ports.take_event(p).unwrap() {
+        PortValue::I32(v) => v,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn scalar(host: &ForeignStubTable, p: u64) -> i32 {
+    let ports = host.completion_ports();
+    until(|| ports.wait_events(&[p], Duration::from_millis(10)) == EventWait::Published);
+    let PortValue::I32(v) = ports.take_event(p).unwrap() else {
+        panic!("scalar")
+    };
+    v
+}
+fn decode(host: &ForeignStubTable, p: u64) -> (u64, i32) {
+    let ports = host.completion_ports();
+    until(|| ports.wait_events(&[p], Duration::from_millis(10)) == EventWait::Published);
+    let PortValue::View(v) = ports.take_event(p).unwrap() else {
+        panic!("ticket")
+    };
+    let b = host.views().to_bytes(v).unwrap();
+    let k = i32::from_le_bytes(b[..4].try_into().unwrap());
+    (v, if b[4] == 0 { k } else { -k })
+}
+#[test]
+fn lifetime() {
+    type Nested = ros_env::payload_interfaces::msg::rmw::Nested;
+    let host = ForeignStubTable::new(1);
+    let ports = host.completion_ports();
+    let ctx = host.event_host_ctx();
+    let n = ros_open("ownership", "/payload");
+    let output = ros_bind(n, "numbers", 2, 1);
+    let input = ros_bind(n, "numbers", 3, 1);
+    assert!(output > 0 && input > 0);
+    let p = ports.register_event("discovery");
+    assert_eq!(ros_p2_ready(ctx, p, n, output, 1200), 0);
+    assert!(scalar(&host, p) > 0);
+    let mut bytes = [0; 4];
+    let key = ros_v2_msg_new0(n, 1);
+    let wrong = ros_v8_msg_new8(n, 4);
+    let draft = ros_p2_start(n, output);
+    assert_eq!(ros_p2_field0(n, draft, wrong), -12);
+    assert_eq!(ros_v_write(n, wrong, 0, &[42]), 0);
+    assert_eq!(ros_v_release(n, wrong), 0);
+    assert_eq!(ros_v_write(n, key, 1, &[1, -1]), -74);
+    assert_eq!(ros_v_read(n, key, 0, &mut bytes), 0);
+    assert_eq!(bytes, [0; 4]);
+    assert_eq!(ros_v_write(n, key, 0, &[0, 0, 128, 63]), 0);
+    assert_eq!(ros_p2_field0(n, draft, key), 0);
+    let addr = payload::address(n, key).unwrap();
+    let rc = commit_with::<Nested>(n, draft, output, 1, |_, msg| {
+        assert_eq!(msg.packet.values.as_ptr() as usize, addr);
+        assert_eq!(&msg.packet.values[..], &[1.0f32]);
+        Err(Failure::Disconnected)
+    });
+    assert_eq!(rc, -107);
+    assert_eq!(ros_v_write(n, key, 0, &[0]), -32);
+    assert_eq!(ros_live(n), 0);
+    let send = || {
+        let k = ros_v2_msg_new0(n, 1);
+        assert_eq!(ros_v_write(n, k, 0, &[0, 0, 128, 63]), 0);
+        let d = ros_p2_start(n, output);
+        assert_eq!(ros_p2_field0(n, d, k), 0);
+        assert_eq!(ros_p2_send(n, d, output), 0);
+    };
+    let wait = || {
+        let p = ports.register_event("numeric");
+        assert_eq!(ros_s3_wait(ctx, p, n, input, 1400), 0);
+        p
+    };
+    let early = wait();
+    assert!(ports.cancel(early));
+    send();
+    until(|| ACTIVE.load(Acquire) == 0 && ros_live(n) == 0);
+    let late = wait();
+    send();
+    until(|| ports.wait_events(&[late], Duration::from_millis(10)) == EventWait::Published);
+    assert_eq!(ros_live(n), 1);
+    assert!(ports.cancel(late));
+    until(|| ros_live(n) == 0);
+    let (v, k) = {
+        let p = wait();
+        send();
+        decode(&host, p)
+    };
+    let abandoned = ros_s3_get0(n, k);
+    assert!(abandoned > 0);
+    host.views().close(v).unwrap();
+    assert_eq!(ros_v_read(n, abandoned, 0, &mut bytes), -12);
+    assert_eq!(ros_live(n), 0);
+    let (v, k) = {
+        let p = wait();
+        send();
+        decode(&host, p)
+    };
+    let outer = ros_s3_get0(n, k);
+    assert_eq!(ros_s3_check(n, k), 0);
+    host.views().close(v).unwrap();
+    assert_eq!(ros_v_write(n, outer, 0, &[2]), -95);
+    assert_eq!(ros_v_read(n, outer, 1, &mut bytes), -74);
+    assert_eq!(ros_v_len(n, outer, 1), -12);
+    let shared = ros_v_retain(n, outer, 0);
+    assert_eq!(ros_v_same(n, outer, shared), 1);
+    assert_eq!(ros_live(n), 1);
+    assert_eq!(ros_v_retention(n, 0), 0);
+    assert_eq!(ros_v_retain(n, outer, 0), -95);
+    let fallback = ros_v_retain(n, outer, 1);
+    assert_eq!(ros_v_same(n, outer, fallback), 0);
+    assert_eq!(ros_live(n), 2);
+    let copy = ros_v_retain(n, fallback, 2);
+    assert_eq!(ros_v_copies(n), 2);
+    assert_eq!(ros_v_copied_bytes(n), 8);
+    assert_eq!(ros_v_release(n, outer), 0);
+    assert_eq!(ros_v_release(n, outer), -12);
+    assert_eq!(ros_v_release(n, fallback), 0);
+    assert_eq!(ros_v_read(n, shared, 0, &mut bytes), 0);
+    assert_eq!(bytes, [0, 0, 128, 63]);
+    assert_eq!(ros_v_read(n, copy, 0, &mut bytes), 0);
+    let a = with(n, |s| Ok(s.session.account())).unwrap();
+    let count: Vec<_> = (2..256).map(|_| a.reserve(1).unwrap()).collect();
+    assert_eq!(ros_live(n), 256);
+    assert_eq!(ros_v2_msg_new0(n, 1), -34);
+    assert_eq!(ros_v_retain(n, copy, 2), -34);
+    drop(count);
+    let fill = a.reserve((64 << 20) - ros_bytes(n) as usize).unwrap();
+    assert_eq!(ros_bytes(n), 64 << 20);
+    assert_eq!(ros_v2_msg_new0(n, 1), -34);
+    assert_eq!(ros_v_retain(n, copy, 2), -34);
+    drop(fill);
+    let state = nodes().lock().unwrap().get(&n).unwrap().clone();
+    assert_eq!(close(&host, n), -16);
+    assert_eq!(ros_v_read(n, shared, 0, &mut bytes), -1);
+    assert_eq!(ros_v_release(n, shared), 0);
+    assert_eq!(ros_v_release(n, copy), 0);
+    assert_eq!(close(&host, n), 0);
+    assert_eq!(state.lock().unwrap().session.resident(), (0, 0));
+    assert_eq!(host.views().live_view_count(), 0);
+}

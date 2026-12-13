@@ -18,6 +18,8 @@ struct NodeState {
     session: Session,
     #[cfg(not(feature = "legacy"))]
     payload: Arc<Metrics>,
+    #[cfg(not(feature = "legacy"))]
+    retain_enabled: bool,
     items: HashMap<i32, Resource>,
     #[cfg(feature = "legacy")]
     meter: Arc<Metrics>,
@@ -233,6 +235,8 @@ pub fn ros_open(name: &str, namespace: &str) -> i32 {
                 items: HashMap::new(),
                 #[cfg(not(feature = "legacy"))]
                 payload: Arc::default(),
+                #[cfg(not(feature = "legacy"))]
+                retain_enabled: true,
                 #[cfg(feature = "legacy")]
                 meter: Arc::default(),
             })),

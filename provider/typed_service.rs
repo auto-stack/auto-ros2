@@ -31,9 +31,10 @@ mod services {
         measure: fn(&S::Response) -> Result<usize>,
     ) -> i32 {
         code(with(node, |s| {
-            let draft = take_write::<S::Request>(s, key, endpoint, count)?;
             let limit = budget(ms)?;
             let slot = WaitSlot::reserve()?;
+            s.get::<Client<S>>(endpoint)?;
+            let draft = take_write::<S::Request>(s, key, endpoint, count)?;
             let name = &s.get::<Client<S>>(endpoint)?.0;
             let call = s.session.isolated_call::<S>(name, draft.message, limit)?;
             let account = s.session.account();

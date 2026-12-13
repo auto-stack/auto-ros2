@@ -205,9 +205,9 @@ mod payload {
             let mut next = p.clone();
             next.outer = 0;
             match policy {
-                0 => {}
-                1 => return Err(Failure::BorrowOnly),
-                2 => {
+                0 | 1 if s.retain_enabled => {}
+                0 => return Err(Failure::BorrowOnly),
+                1 | 2 => {
                     next.charge = Arc::new(s.session.account().reserve(p.size)?);
                     next.raw = (p.copy)(p.raw.as_ref());
                     let bytes = (p.select)(p.raw.as_ref()).len();
@@ -224,6 +224,40 @@ mod payload {
             }
             s.put(next)
         }))
+    }
+    #[cfg(test)]
+    pub(super) fn address(n: i32, k: i32) -> Result<usize> {
+        with(n, |s| {
+            let p = s.get::<Lease>(k)?;
+            Ok((p.select)(p.raw.as_ref()).as_ptr() as usize)
+        })
+    }
+    pub(super) fn same(n: i32, k: i32, other: i32) -> i32 {
+        code(with(n, |s| {
+            let a = s.get::<Lease>(k)?;
+            let b = s.get::<Lease>(other)?;
+            if a.staged || b.staged || a.path != b.path {
+                return Err(Failure::WrongSession);
+            }
+            let (x, y) = ((a.select)(a.raw.as_ref()), (b.select)(b.raw.as_ref()));
+            Ok(i32::from(Arc::ptr_eq(&a.raw, &b.raw) && std::ptr::eq(x, y)))
+        }))
+    }
+    pub(super) fn inspect<T: 'static, R>(
+        n: i32,
+        k: i32,
+        read: impl FnOnce(&T, &Metrics) -> Result<R>,
+    ) -> Result<R> {
+        with(n, |s| {
+            let p = s.get::<Lease>(k)?;
+            if p.writable || p.staged {
+                return Err(Failure::WrongSession);
+            }
+            read(
+                p.raw.downcast_ref().ok_or(Failure::WrongSession)?,
+                &s.payload,
+            )
+        })
     }
     pub(super) fn read_block(n: i32, k: i32, start: i32, dst: &mut [i32]) -> i32 {
         code(with(n, |s| {

@@ -1,4 +1,5 @@
 """Independent typed payload checks on a prepared local installation."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -117,3 +118,17 @@ def roles():
             assert updates == [[10]] and result.result().status == 4 and read(result.result().result) == [11]
             pub.publish(Nested(packet=packet(12)))
     print("AV A2R 6 roles each, 12 distinct payloads, owner across wait, retired view rejected")
+
+
+def lifetime():
+    root = Path(os.environ["PAYLOAD_CONTROLS"])
+    app = Path(os.environ["PAYLOAD_INSTALL"]) / "share/auto_payloads/auto"
+    assert (root / "ports.id").read_text().strip() == hashlib.sha256(
+        (app / "endpoints.json").read_bytes()).hexdigest()
+    subprocess.run(["sha256sum", "-c", "--quiet", root / "ports.sha256"], cwd=SDK,
+                   check=True, timeout=2)
+    result = subprocess.run([root / "test-ports", "--exact", "payload_ports::lifetime"],
+                            timeout=6, capture_output=True, text=True)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert "1 passed" in result.stdout and "payload_ports::lifetime ... ok" in result.stdout
+    print(result.stdout)
