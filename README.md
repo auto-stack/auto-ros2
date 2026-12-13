@@ -431,3 +431,57 @@ python3 tools/check-typed-actions
 The generated client handle is `Fib_GoalHandle`. A result blocked by the
 session budget (-34) can be retried after freeing space. The test driver
 uses four consecutive domain IDs, starting at `ROS_DOMAIN_ID`.
+
+## Typed payload ownership
+
+A generated `RosImageView`, `RosCloudView` or `RosNumericView` carries the
+owner key, node generation, offset (zero) and byte length. Representation
+follows the declaration. Image and PointCloud2 always expose data this way.
+Eligible numeric blocks starting at a declared bound of 65,536 elements
+use views even for a short sample. Repeated records containing views are
+rejected at generation with the field path.
+
+* Inspect blocks using `ros_v_read(node, key, byte_offset, dst.mut)` with
+  a pre-sized `List<int>` of at most 16,384 bytes. Native numeric data uses
+  host representation. Top-level images have `ros_v_row` (omit padding)
+  and clouds have `ros_v_column` (component zero, all rows into f64).
+  The 64 KiB per call and 1 MiB per run Foreign limits still apply.
+* Keep the entire incoming record until done. `ros_image_release(v)`,
+  `ros_cloud_release(v)` or `ros_numeric_release(v)` on one field releases
+  all its sibling leases. Before waiting, retain with e.g.
+  `let id = ros_numeric_retain(v, 0)`. Check for a positive key, reacquire
+  with `ros_numeric_view(node, id)`, then release independently. Mode 0
+  requires sharing (-95 if disabled), 1 permits one materialization on
+  fallback, and 2 copies the native record explicitly. The copied byte
+  counter sums view data across that record. `Photo_forward(pub, id)`
+  sends the original Image, unchanged, from a read owner.
+* To publish new data allocate e.g. `Photo_new_data(node, count)`,
+  write bytes with `ros_v_write(node, key, start, src)` and pass
+  `ros_image_view(node, key)` in the typed message. The allocator takes
+  elements, block access uses bytes. Failed preflight leaves the writer
+  usable. Handoff consumes it even on transport failure (-32 on reuse).
+  Dispose of unused keys with `ros_v_release(node, key)`. Outstanding owners
+  keep close busy (-16). Release them and retry. The shared limits are
+  256 charges and 64 MiB including drafts and native records.
+
+With a prepared host, clean Humble environment, SDK tools selected and
+an isolated block of four localhost domains, run
+
+```bash
+export PAYLOAD_CONTROLS="$A/pay-controls" ROS_DOMAIN_ID=97
+colcon --log-base "$A/idl-log" build --paths fixtures/payload_interfaces \
+  --build-base "$A/idl-build" --install-base "$A/idl-install"
+source "$A/idl-install/setup.bash"
+cp -r fixtures/auto_payloads "$A/payloads"
+python3 -m auto_ros2.endpoints init "$A/payloads"
+colcon --log-base "$A/pay-log" build --paths "$A/payloads" \
+  --build-base "$A/pay-build" --install-base "$A/pay-install"
+export PAYLOAD_INSTALL="$A/pay-install/auto_payloads"
+bash tools/prepare-payload-ports
+python3 tools/check-payload-ownership
+```
+
+V-04 compares all fields and payload bytes after forwarding. It includes
+sharing, fallback, another clone and explicit Image encoding in the
+timed exchange. The separate v1 installed matrix times each mode on its
+own. Rust allocation counters exclude native C, RMW and DDS allocations.

@@ -1,0 +1,80 @@
+task Listener {
+    on {
+        n int -> { reply(n + 1) }
+    }
+}
+fn inspect(n int, key int, size int, cloud int) int {
+    let before = ros_v_copies(n)
+    let total = ros_v_copied_bytes(n)
+    let bytes = ros_bytes(n)
+    let same = ros_v_retain(n, key, 0)
+    if same <= 0 || ros_v_same(n, key, same) != 1 || ros_v_copies(n) != before { return -1 }
+    if ros_bytes(n) != bytes { return -2 }
+    let disabled = ros_v_retention(n, 0)
+    if ros_v_retain(n, key, 0) != -95 { return -3 }
+    let fallback = ros_v_retain(n, key, 1)
+    if fallback < 1 || ros_v_same(n, key, fallback) != 0 || ros_v_copies(n) != before + 1 { return -4 }
+    let copy = ros_v_retain(n, fallback, 2)
+    if copy < 1 || ros_v_same(n, copy, fallback) != 0 || ros_v_copies(n) != before + 2 { return -5 }
+    if ros_v_copied_bytes(n) - total != size * 2 { return -6 }
+    if ros_bytes(n) != bytes * 3 { return -7 }
+    var block = List<int>.new()
+    for (block.len() < 4) { block.push(0) }
+    if ros_v_read(n, copy, size - 4, block.mut) != 0 { return -8 }
+    if cloud == 0 && (block.get(0) != 252 || block.get(3) != 255) { return -9 }
+    if cloud == 1 && (block.get(1) != 6 || block.get(3) != 7) { return -10 }
+    print(size)
+    print(ros_v_allocs(n))
+    print(ros_v_large(n))
+    print(ros_v_bytes(n))
+    print(ros_bytes(n))
+    if ros_v_large(n) != 0 { return -11 }
+    if cloud == 0 {
+        let enc = ros_v_encodes(n)
+        let previous = ros_v_encoded_bytes(n)
+        let length = ros_v_encode_image(n, copy)
+        if length <= size || ros_v_encodes(n) != enc + 1 { return -12 }
+        if ros_v_encoded_bytes(n) - previous != length || ros_v_large(n) < 1 { return -13 }
+        print(length)
+    }
+    let enabled = ros_v_retention(n, 1)
+    if ros_v_release(n, fallback) != 0 || ros_v_release(n, copy) != 0 { return -14 }
+    if ros_v_release(n, key) != 0 { return -15 }
+    return same
+}
+fn main() int {
+    let n = ros_open("matrix", "/pay")
+    let raw = Photo_subscription(n, "images", 1)
+    let out = Photo_publisher(n, "echo", 1)
+    let pts = Points_subscription(n, "clouds", 1)
+    let echo = Points_publisher(n, "echo_clouds", 1)
+    if Photo_wait_match(out, 2000) < 1 || Points_wait_match(echo, 2000) < 1 { return 100 }
+    var i = 0
+    for (i < 3) {
+        let reset = ros_v_reset(n)
+        let image = Photo_receive(raw, 2400)
+        if image.status != 0 { return 101 }
+        let v = image.value.data
+        if image.value.height != 2u32 || image.value.step != image.value.width + 4u32 { return 102 }
+        let key = inspect(n, v.owner.as(int), v.length.as(int), 0)
+        if key < 1 { return 100 - key }
+        if Photo_forward(out, key) != 0 || ros_v_release(n, key) != 0 { return 116 }
+        i = i + 1
+    }
+    let reset2 = ros_v_reset(n)
+    let sample = Points_receive(pts, 2400)
+    if sample.status != 0 { return 117 }
+    if !sample.value.is_bigendian || sample.value.row_step != 8u32 { return 118 }
+    var column = List<f64>.new()
+    for (column.len() < 6) { column.push(0.0f64) }
+    if ros_v_column(n, sample.value.data.owner.as(int), "intensity", column.mut) != 0 { return 140 }
+    if column.get(2) != 2.0f64 || column.get(3) != 4.0f64 || column.get(5) != 6.0f64 { return 141 }
+    let owner = inspect(n, sample.value.data.owner.as(int), 16, 1)
+    if owner < 1 { return 120 - owner }
+    if Points_forward(echo, owner) != 0 || ros_v_release(n, owner) != 0 { return 136 }
+    let ack = Photo_receive(raw, 1500)
+    if ack.status != 0 || ros_image_release(ack.value.data) != 0 { return 137 }
+    if ros_v_copies(n) != 8 || ros_v_encodes(n) != 3 { return 138 }
+    if ros_bytes(n) != 0 || ros_live(n) != 0 { return 139 }
+    return ros_close(n, 1000).wait
+}

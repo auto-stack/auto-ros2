@@ -64,14 +64,18 @@ def setter(ty, index, key, f):
         |msg,src| std::mem::swap(&mut msg.{path}, &mut src.{path}))"""
 
 
-def getter(ty, key, f):
-    return f'payload::expose::<{ty}>(node, key, "{key}.{f["name"]}", {tag(f)}, {access(ty, f)})'
+def getter(ty, key, f, fields):
+    # Retained owners copy the entire native record, including sibling views.
+    size = " + ".join(f"std::mem::size_of_val(&m.{v['name']}[..])"
+                      for v in fields if v["representation"] == "view")
+    return f'payload::expose::<{ty}>(node, key, "{key}.{f["name"]}", {tag(f)}, |m| {size}, {access(ty, f)})'
 
 
 def common(kinds, ffi):
     pair = "node: i32, key: i32"
     rust = ffi("ros_v_len", pair + ", kind: i32", "payload::len(node, key, kind)")
-    rust += ffi("ros_v_release", pair, "payload::release(node, key)")
+    rust += ffi("ros_v_release", pair, "payload::release(node, key, None)")
+    rust += ffi("ros_v_drop", pair + ", kind: i32, len: u64", "payload::release(node,key,Some((kind,len)))")
     rust += ffi("ros_v_retain", pair + ", mode: i32", "payload::retain(node, key, mode)")
     rust += ffi("ros_v_write", pair + ", start: i32, data: &[i32]",
                 "payload::write_block(node, key, start, data)")
@@ -87,7 +91,27 @@ def common(kinds, ffi):
                     f"code(with(node, |s| Ok(s.payload.{stat}.load(Acquire) as i32)))")
     if "Image" in kinds:
         rust += ffi("ros_v_encode_image", pair,
-                    "code(payload::inspect(node,key,|m,metrics|Ok(image_cdr(m,metrics)?.len() as i32)))")
+                    """code(payload::inspect(node,key,|m:&ros_env::sensor_msgs::msg::rmw::Image,metrics,account|{
+        let _space=account.reserve(m.data.len()+m.encoding.len()+m.header.frame_id.len()+50)?;
+        Ok(image_cdr(m,metrics)?.len() as i32)
+    }))""")
+        rust += ffi("ros_v_row", pair + ", y: i32, dst: &mut [i32]", """
+    code(payload::inspect(node,key,|m,_,_|{
+        let id=auto_ros2::layout::Owner{id:key as u64,generation:node as u64};
+        let view=auto_ros2::native::image(id,m).map_err(|_|Failure::InvalidLayout)?;
+        let row=view.row(id,y as usize).map_err(|_|Failure::InvalidLayout)?;
+        if row.len()!=dst.len(){return Err(Failure::InvalidLayout)}
+        for (x,y) in dst.iter_mut().zip(row){*x=i32::from(*y);}
+        Ok(0)
+    }))""")
+    if "Cloud" in kinds:
+        rust += ffi("ros_v_column", pair + ", name: &str, dst: &mut [f64]", """
+    code(payload::inspect(node,key,|m,_,_|{
+        let id=auto_ros2::layout::Owner{id:key as u64,generation:node as u64};
+        let view=auto_ros2::native::cloud(id,m).map_err(|_|Failure::InvalidLayout)?;
+        view.column(id,name,0,0..view.shape().height,dst).map_err(|_|Failure::InvalidLayout)?;
+        Ok(0)
+    }))""")
     rust += "#[allow(dead_code)]\nmod meter;\n"
     rust += ffi("ros_v_reset", "node: i32", "code(with(node,|_|{meter::reset();Ok(0)}))")
     for stat in ("allocs", "large", "bytes"):
@@ -115,8 +139,8 @@ fn {op}_retain(v {ty}, mode int) int {{
     return ros_v_retain(v.generation.as(int), v.owner.as(int), mode)
 }}
 fn {op}_release(v {ty}) int {{
-    if v.owner > 2147483647u64 || v.generation > 2147483647u64 {{ return -12 }}
-    return ros_v_release(v.generation.as(int), v.owner.as(int))
+    if v.offset != 0u64 || v.owner > 2147483647u64 || v.generation > 2147483647u64 {{ return -12 }}
+    return ros_v_drop(v.generation.as(int), v.owner.as(int), {KINDS[name]}, v.length)
 }}
 """
     return auto, rust

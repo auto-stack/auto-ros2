@@ -203,7 +203,7 @@ def reader(records, key, message, spec, op, ty, result, blank):
     for i, f in enumerate(fields):
         if f["representation"] == "view":
             name = f"{op}_get{i}"
-            rust += ffi(name, PAIR, payloads.getter(ty, key, f))
+            rust += ffi(name, PAIR, payloads.getter(ty, key, f, fields))
             reads += f"""    let v{i} = {name}(ep.node, key)
     if v{i} < 1 {{
         view_close(ticket)

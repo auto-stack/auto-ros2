@@ -12,6 +12,7 @@ mod payload {
         raw: Arc<Record>,
         charge: Arc<Hold>,
         size: usize,
+        payload_bytes: usize,
         path: &'static str,
         select: Select,
         edit: Edit,
@@ -105,6 +106,7 @@ mod payload {
             let mut record = T::default();
             init(&mut record, count);
             s.put(Lease {
+                payload_bytes: select(&record).len(),
                 raw: Arc::new(record),
                 charge,
                 size,
@@ -127,6 +129,7 @@ mod payload {
         key: i32,
         path: &'static str,
         kind: i32,
+        measure: fn(&T) -> usize,
         select: Select,
         edit: Edit,
     ) -> i32 {
@@ -138,6 +141,7 @@ mod payload {
                 .downcast::<T>()
                 .map_err(|_| Failure::WrongSession)?;
             let lease = Lease {
+                payload_bytes: measure(&raw),
                 raw,
                 charge: v._hold.clone(),
                 size: v._hold.charged(),
@@ -211,14 +215,15 @@ mod payload {
                     next.charge = Arc::new(s.session.account().reserve(p.size)?);
                     next.raw = (p.copy)(p.raw.as_ref());
                     let bytes = (p.select)(p.raw.as_ref()).len();
-                    if bytes > 0
-                        && (p.select)(next.raw.as_ref()).as_ptr()
-                            == (p.select)(p.raw.as_ref()).as_ptr()
+                    if (p.select)(next.raw.as_ref()) != (p.select)(p.raw.as_ref())
+                        || (bytes > 0
+                            && (p.select)(next.raw.as_ref()).as_ptr()
+                                == (p.select)(p.raw.as_ref()).as_ptr())
                     {
                         return Err(Failure::InvalidLayout);
                     }
                     s.payload.copies.fetch_add(1, Relaxed);
-                    s.payload.copied_bytes.fetch_add(bytes, Relaxed);
+                    s.payload.copied_bytes.fetch_add(p.payload_bytes, Relaxed);
                 }
                 _ => return Err(Failure::InvalidLayout),
             }
@@ -246,7 +251,7 @@ mod payload {
     pub(super) fn inspect<T: 'static, R>(
         n: i32,
         k: i32,
-        read: impl FnOnce(&T, &Metrics) -> Result<R>,
+        read: impl FnOnce(&T, &Metrics, Account) -> Result<R>,
     ) -> Result<R> {
         with(n, |s| {
             let p = s.get::<Lease>(k)?;
@@ -256,6 +261,7 @@ mod payload {
             read(
                 p.raw.downcast_ref().ok_or(Failure::WrongSession)?,
                 &s.payload,
+                s.session.account(),
             )
         })
     }
@@ -301,7 +307,7 @@ mod payload {
             Ok(0)
         }))
     }
-    pub(super) fn release(n: i32, k: i32) -> i32 {
+    pub(super) fn release(n: i32, k: i32, expected: Option<(i32, u64)>) -> i32 {
         // Payload owners can outlive a failed close. No new operations are
         // admitted while closing, but returning a lease must remain possible.
         let Some(node) = nodes().lock().unwrap().get(&n).cloned() else {
@@ -309,7 +315,11 @@ mod payload {
         };
         let mut s = node.lock().unwrap();
         let Ok(p) = s.get::<Lease>(k) else { return -12 };
-        if p.staged {
+        if p.staged
+            || expected.is_some_and(|(kind, len)| {
+                p.kind != kind || (p.select)(p.raw.as_ref()).len() as u64 != len
+            })
+        {
             return -12;
         }
         let outer = p.outer;

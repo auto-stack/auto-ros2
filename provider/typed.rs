@@ -115,7 +115,12 @@ mod typed {
         send: impl FnOnce(&Output<T>, T) -> Result<()>,
     ) -> i32 {
         code(with(node, |s| {
-            s.get::<Output<T>>(endpoint)?;
+            if let Err(e) = s.get::<Output<T>>(endpoint) {
+                if s.get::<Write<T>>(key).is_ok_and(|w| w.endpoint == endpoint) {
+                    s.items.remove(&key);
+                }
+                return Err(e);
+            }
             let write = take_write::<T>(s, key, endpoint, count)?;
             send(s.get::<Output<T>>(endpoint)?, write.message)?;
             Ok(0)

@@ -135,6 +135,42 @@ fn lifetime() {
     assert_eq!(ros_v_read(n, shared, 0, &mut bytes), 0);
     assert_eq!(bytes, [0, 0, 128, 63]);
     assert_eq!(ros_v_read(n, copy, 0, &mut bytes), 0);
+    let camera = ros_bind(n, "frame", 8, 1);
+    let frames = ros_bind(n, "frame", 9, 1);
+    let matched = ports.register_event("matched");
+    assert_eq!(ros_p8_ready(ctx, matched, n, camera, 1200), 0);
+    assert!(scalar(&host, matched) > 0);
+    let p = ports.register_event("frame");
+    assert_eq!(ros_s9_wait(ctx, p, n, frames, 1200), 0);
+    let image = ros_v8_msg_new8(n, 6);
+    assert_eq!(ros_v_write(n, image, 0, &[1, 2, 99, 3, 4, 98]), 0);
+    let d = ros_p8_start(n, camera);
+    assert_eq!(
+        [
+            ros_p8_field0(n, d, 0),
+            ros_p8_field1(n, d, 0),
+            ros_p8_field2(n, d, ""),
+            ros_p8_field3(n, d, 2),
+            ros_p8_field4(n, d, 2),
+            ros_p8_field5(n, d, "mono8"),
+            ros_p8_field6(n, d, 0),
+            ros_p8_field7(n, d, 3),
+            ros_p8_field8(n, d, image),
+            ros_p8_send(n, d, camera)
+        ],
+        [0; 10]
+    );
+    let (v, key) = decode(&host, p);
+    let handle = ros_s9_get8(n, key);
+    assert_eq!(ros_s9_check(n, key), 0);
+    host.views().close(v).unwrap();
+    let mut row = [0; 2];
+    assert_eq!(ros_v_row(n, handle, 1, &mut row), 0);
+    assert_eq!(row, [3, 4]);
+    assert_eq!(ros_v_row(n, handle, 2, &mut row), -74);
+    assert_eq!(ros_v_drop(n, handle, 2, 6), -12);
+    assert_eq!(ros_v_drop(n, handle, 1, 5), -12);
+    assert_eq!(ros_v_drop(n, handle, 1, 6), 0);
     let a = with(n, |s| Ok(s.session.account())).unwrap();
     let count: Vec<_> = (2..256).map(|_| a.reserve(1).unwrap()).collect();
     assert_eq!(ros_live(n), 256);

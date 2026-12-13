@@ -3,6 +3,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import signal
 import subprocess
@@ -15,7 +16,7 @@ SDK = Path(__file__).resolve().parents[1]
 
 
 @contextlib.contextmanager
-def peer(prefix, package, app, namespace, *, exit_timeout=2, isolate_namespace=False):
+def peer(prefix, package, app, namespace, *, exit_timeout=2, isolate_namespace=False, meter=False):
     prefix = Path(prefix).resolve(strict=True)
     root = prefix / "share" / package / "auto"
     contract = json.loads((root / "endpoints.json").read_bytes())
@@ -38,7 +39,10 @@ def peer(prefix, package, app, namespace, *, exit_timeout=2, isolate_namespace=F
             ("ROS_", "RMW_", "LD_", "LANG", "HOME", "TMPDIR", "PYTHON", "AMENT_"))}
         env.update(PATH="/opt/ros/humble/bin:/usr/bin:/bin",
                    AMENT_PREFIX_PATH=f"{prefix}:" + env["AMENT_PREFIX_PATH"])
-        procs[b] = subprocess.Popen(args, env=env, cwd=prefix, start_new_session=True)
+        if meter:
+            env['AUTO_ROS_METER'] = '1'
+        procs[b] = subprocess.Popen(args, env=env, cwd=prefix, start_new_session=True,
+                                    stderr=subprocess.PIPE if meter else None)
 
     def spin(done, timeout=5):
         end = time.monotonic() + timeout
@@ -53,6 +57,11 @@ def peer(prefix, package, app, namespace, *, exit_timeout=2, isolate_namespace=F
         assert set(procs) == set(BACKENDS)
         spin(lambda: all(p.poll() is not None for p in procs.values()), exit_timeout)
         assert [p.wait() for p in procs.values()] == [0, 0]
+        if meter:
+            for backend, child in procs.items():
+                report = child.stderr.read().decode()
+                print(backend, report, flush=True)
+                assert re.search(r"host_allocs=[1-9]\d* host_large=0 host_bytes=0", report), report
     finally:
         for p in procs.values():
             if p.poll() is None:

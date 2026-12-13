@@ -132,3 +132,44 @@ def lifetime():
     assert result.returncode == 0, (result.stdout, result.stderr)
     assert "1 passed" in result.stdout and "payload_ports::lifetime ... ok" in result.stdout
     print(result.stdout)
+
+def matrix():
+    import resource
+    import struct
+    from sensor_msgs.msg import Image, PointCloud2, PointField
+
+    samples = [Image(width=n // 2 - 4, height=2, step=n // 2, encoding="mono8",
+                     data=bytes(range(256)) * (n // 256))
+               for n in (65536, 1048576, 4194304)]
+    samples.append(PointCloud2(width=3, height=2, point_step=2, row_step=8, is_bigendian=True,
+                               fields=[PointField(name="intensity", offset=0, datatype=4, count=1)],
+                               data=struct.pack(">8H", *range(8)), is_dense=True))
+    channels = {}
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    with peer(INSTALL, PACKAGE, "matrix", "pay", isolate_namespace=True, meter=True) as (node, launch, spin):
+        for b in BACKENDS:
+            root = "/pay/" + b
+            out = []
+            node.create_subscription(Image, root + "/echo", out.append, 3)
+            node.create_subscription(PointCloud2, root + "/echo_clouds", out.append, 3)
+            channels[b] = (node.create_publisher(Image, root + "/images", 3),
+                           node.create_publisher(PointCloud2, root + "/clouds", 3), out)
+            launch(b)
+        for b in reversed(BACKENDS):
+            image, cloud, out = channels[b]
+            spin(lambda: image.get_subscription_count() and cloud.get_subscription_count())
+            for i, msg in enumerate(samples):
+                start = time.monotonic()
+                (image if i < 3 else cloud).publish(msg)
+                spin(lambda: len(out) == i + 1)
+                elapsed = time.monotonic() - start
+                got = out[-1]
+                # Check all semantic fields. CDR alignment bytes have no value.
+                assert msg == got, (b, i)
+                assert bytes(got.data) == bytes(msg.data)
+                print(b, len(msg.data), hashlib.sha256(got.data).hexdigest(), round(elapsed * 1000, 3))
+            image.publish(samples[0])
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    print("children CPU ms", round(1000 * (after.ru_utime + after.ru_stime -
+                                          before.ru_utime - before.ru_stime), 2),
+          "peak RSS KiB", after.ru_maxrss)
